@@ -91,7 +91,10 @@ CREATE TABLE IF NOT EXISTS message (
     notes_json TEXT,
     trace_json TEXT,
     elapsed_ms INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    graph_path TEXT,
+    gate TEXT,
+    cypher TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_message_thread ON message(conversation_id, mode, id);
 """
@@ -180,6 +183,8 @@ class AppStore:
         """
         additions = {"request_id": "TEXT", "detail": "TEXT", "mode": "TEXT"}
         qa_additions = {"graph_path": "TEXT", "gate": "TEXT"}
+        # 消息也要能回显图谱轨迹与生成的查询：老库靠这里补列
+        message_additions = {"graph_path": "TEXT", "gate": "TEXT", "cypher": "TEXT"}
         with self._lock, self._connect() as conn:
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(error_event)")}
             for column, ddl in additions.items():
@@ -191,6 +196,10 @@ class AppStore:
             for column, ddl in qa_additions.items():
                 if column not in qa_existing:
                     conn.execute(f"ALTER TABLE qa_record ADD COLUMN {column} {ddl}")
+            msg_existing = {row["name"] for row in conn.execute("PRAGMA table_info(message)")}
+            for column, ddl in message_additions.items():
+                if column not in msg_existing:
+                    conn.execute(f"ALTER TABLE message ADD COLUMN {column} {ddl}")
 
     def _prune(self, conn: sqlite3.Connection, table: str) -> None:
         """只保留表中 id 最大的 `_KEEP_ROWS` 行。
@@ -353,6 +362,7 @@ class AppStore:
         limit: int = 50,
         status: str | None = None,
         handled: bool | None = None,
+        graph_path: str | None = None,
     ) -> list[dict[str, Any]]:
         """查询最近的问答记录。
 
@@ -361,6 +371,8 @@ class AppStore:
             status: `poor` 表示依据不足或错误（status IN ('insufficient','error')）；
                 其它非空值按状态精确过滤；None 表示全部。
             handled: True / False 过滤处理状态；None 表示全部。
+            graph_path: 按图谱路径精确过滤（template / nl2cypher / none）；
+                None 表示全部。改造前的旧记录该列为 NULL，不会被这三种值命中。
 
         Returns:
             记录字典列表，按时间倒序。
@@ -381,6 +393,9 @@ class AppStore:
         if handled is not None:
             where.append("handled = ?")
             params.append(1 if handled else 0)
+        if graph_path:
+            where.append("graph_path = ?")
+            params.append(graph_path)
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY id DESC LIMIT ?"
@@ -557,7 +572,8 @@ class AppStore:
         """
         sql = (
             "SELECT id, conversation_id, mode, role, text, status, resolved_question,"
-            " evidence_json, notes_json, trace_json, elapsed_ms, created_at"
+            " evidence_json, notes_json, trace_json, elapsed_ms, created_at,"
+            " graph_path, gate, cypher"
             " FROM message WHERE conversation_id = ?"
         )
         params: list[Any] = [conversation_id]
@@ -583,6 +599,9 @@ class AppStore:
         notes: list[str] | None = None,
         trace: list[dict[str, Any]] | None = None,
         elapsed_ms: int = 0,
+        graph_path: str | None = None,
+        gate: str | None = None,
+        cypher: str | None = None,
     ) -> int | None:
         """追加一条消息，并同步会话的计数与更新时间。
 
@@ -598,6 +617,9 @@ class AppStore:
             notes: 说明列表。
             trace: 工具调用轨迹（agent 模式）。
             elapsed_ms: 服务端耗时。
+            graph_path: 图谱走的路（template / nl2cypher / none）。
+            gate: 资格判定结论。
+            cypher: 实际执行的生成式查询（最多 500 字）。
 
         Returns:
             新消息 id；会话不存在或已满时返回 None。
@@ -613,6 +635,9 @@ class AppStore:
             "notes": json.dumps(notes, ensure_ascii=False) if notes else None,
             "trace": json.dumps(trace, ensure_ascii=False) if trace else None,
             "elapsed": int(elapsed_ms),
+            "graph_path": graph_path,
+            "gate": gate,
+            "cypher": cypher[:500] if cypher else None,
         }
         with self._lock, self._connect() as conn:
             row = conn.execute(
@@ -623,8 +648,9 @@ class AppStore:
             now = _now()
             cursor = conn.execute(
                 "INSERT INTO message (conversation_id, mode, role, text, status,"
-                " resolved_question, evidence_json, notes_json, trace_json, elapsed_ms, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " resolved_question, evidence_json, notes_json, trace_json, elapsed_ms, created_at,"
+                " graph_path, gate, cypher)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     payload["conversation_id"],
                     payload["mode"],
@@ -637,6 +663,9 @@ class AppStore:
                     payload["trace"],
                     payload["elapsed"],
                     now,
+                    payload["graph_path"],
+                    payload["gate"],
+                    payload["cypher"],
                 ),
             )
             conn.execute(

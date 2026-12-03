@@ -376,6 +376,7 @@ v1 增加（可选，向后兼容）：
 | `meta.degraded` | bool | 是否发生降级或生成组件不可用 |
 | `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `none`；agent 模式同样记录（按工具实际走过的路，生成式优先），非图谱模式为 null |
 | `meta.gate` | string \| null | **P0 新增**，图谱资格判定：`intent_anchor` \| `no_graph_intent` \| `no_anchor` \| `result_not_anchored`；影子期被拦的问题以 `shadow:` 前缀出现 |
+| `meta.cypher` | string \| null | **v8 新增**，实际执行的生成式查询（最多 500 字，空白折叠）；仅 `graph` 模式的生成式回答有值，供前端折叠回显 |
 
 #### 响应时间预算（2026-12-02 实测，20 题 × 4 模式）
 
@@ -589,18 +590,22 @@ v1 增加（可选，向后兼容）：
 
 与异常日志分开：异常日志回答「服务好不好」，问答记录回答「答得对不对」。
 
-`GET ?limit=60&status=poor`：
+`GET ?limit=60&status=poor&graph_path=nl2cypher`：
 
 ```json
 { "items": [
   { "id": 7, "ts": "2026-12-03T04:06:01Z", "username": "consultant", "role": "user",
     "mode": "hybrid", "route": "graph", "status": "insufficient", "intent": "symptom",
     "elapsed_ms": 2140, "evidence_count": 0, "degraded": false, "cached": false,
-    "question": "……", "answer": "……", "handled": false }
-] }
+    "question": "……", "answer": "……", "handled": false,
+    "graph_path": "none", "gate": "no_graph_intent" }
+  ],
+  "summary": { "total": 1, "template": 0, "nl2cypher": 0, "none": 1, "gate_blocked": 1 } }
 ```
 
 - `status`：`ok` / `degraded` / `insufficient` / `error`；特殊值 **`poor`** = `insufficient` + `error`，即「待改进」。
+- `graph_path`（**v8**）：`template` / `nl2cypher` / `none` 精确筛选；非枚举值返回 422。旧记录的该列为空，不会被这三个值命中。
+- `summary`（**v8**）：本页记录的路径分布，供筛选栏显示计数；不是全库统计（全库口径用 `scripts/gate_report.py`）。
 - **每次 `/v1/chat` 都写一条**（任何状态），失败不影响本次回答。
 - 只保留**最近 500 条**；`DELETE` 清空（`{"deleted": n}`）；`PATCH { "handled": true }` 标记已看过（`{"ok": true}`）。
 - **这里保存问题与回答原文**：这是「发现答不了的问题」的前提。因此：仅管理员可见、只存本地 `var/app.db`、
@@ -621,7 +626,8 @@ POST /v1/conversations {"title": "高血压用药"}
 
 - `GET /v1/conversations` → `{"items": […]}`，按 `updated_at` 倒序，最多 50 条/人。
 - `GET /v1/conversations/{id}` → 摘要 + `messages`（全部线程，按写入顺序）；每条消息含
-  `mode / role / text / status / resolved_question / evidence / notes / agent_trace / elapsed_ms`。
+  `mode / role / text / status / resolved_question / evidence / notes / agent_trace / elapsed_ms`；
+  **v8** 起另带 `graph_path / gate / cypher`（与当次响应一致，刷新后仍可回显生成的查询）。
 - **只允许本人访问**：别人的会话一律 404 `conversation_not_found`，不区分「不存在」与「不是你的」。
 - 新建超过每人上限时先回收最旧的**空会话**；仍超限返回 409 `too_many_conversations`。
 - 单会话消息上限 50 条（一问一答算两条），超出返回 409 `conversation_full`。
@@ -685,6 +691,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v5 | 2026-12-03 | **增量**：新增会话五个接口（`/v1/conversations`）；`POST /v1/chat` 增 `conversation_id` 入参，响应增 `conversation_id` / `message_id` / `resolved_question`；新增错误码 `conversation_not_found` / `conversation_full` / `too_many_conversations`。**行为变更**：带上文时不做回答缓存 | 不带 `conversation_id` 的旧调用仍然可用（服务端自动建会话） |
 | v6 | 2026-12-03 | **增量**：`meta.graph_path`（`template` / `nl2cypher` / `none`）与 `meta.gate`（资格判定，影子期带 `shadow:` 前缀）；`/v1/admin/config` 新增可改项 `graph_recall_gate`（0 关 / 1 影子 / 2 开）；`/v1/admin/records` 每条记录增 `graph_path` / `gate`。**行为变更**：图谱模板命中但属性为空时 `status` 由 `ok` 改为 `insufficient` | 向后兼容（纯增量 + 状态更准确）；判 `ok` 的调用方会更早看到 `insufficient`，与正文一致 |
 | v7 | 2026-12-03 | **增量**：`agent` 模式也记录 `meta.graph_path` / `meta.gate`（按工具实际走过的图谱路径，生成式优先；结果被锚定校验丢弃时 `gate=result_not_anchored`）；`nl2cypher` 工具要求 `entity` 参数、且结果必须沿一跳连回该实体，否则以 `ok=false, note=result_not_anchored` 回填给模型 | 向后兼容；agent 中不带 `entity` 的生成调用会拿到 `missing_entity` 错误，模型通常下一轮补上 |
+| v8 | 2026-12-03 | **增量**：`meta.cypher`（生成式查询回显，≤500 字）；`/v1/admin/records` 增 `graph_path` 筛选与 `summary` 本页分布；会话消息（`GET /v1/conversations/{id}`）增 `graph_path` / `gate` / `cypher`，刷新后仍可回显 | 纯增量；`graph_path=drop` 这类非枚举值返回 422，避免拼错参数静默返回全量 |
 
 ---
 

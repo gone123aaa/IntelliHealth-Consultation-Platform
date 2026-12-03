@@ -77,6 +77,17 @@ const STATUS_LABELS: Partial<Record<ChatStatus, string>> = {
   error: '无法回答',
 }
 
+/** 生成式回答的查询回显：默认收起，只有想核对的人会展开。 */
+function CypherEcho({ cypher }: { cypher: string | null | undefined }) {
+  if (!cypher) return null
+  return (
+    <details className={styles.cypher}>
+      <summary>查看本次生成的查询</summary>
+      <pre>{cypher}</pre>
+    </details>
+  )
+}
+
 const LOADING_HINT: Record<ConsoleMode, string> = {
   rag: '正在检索文献',
   graph: '正在查询知识图谱',
@@ -488,6 +499,8 @@ export default function Console() {
                 )}
 
                 {message.mode === 'agent' && <ToolTrace trace={message.agent_trace} />}
+
+                <CypherEcho cypher={message.cypher} />
               </article>
             ),
           )}

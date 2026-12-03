@@ -388,6 +388,77 @@ def test_qa_records_list_and_filter_poor():
     assert admin.get("/v1/admin/records", params={"status": "ok"}).json()["items"][0]["question"] == "高血压有什么症状"
 
 
+def test_qa_records_filter_by_graph_path_and_summary():
+    settings = make_settings()
+    graph_client = make_client(
+        qa=FakeQA(
+            Answer(
+                text="根据知识图谱：头痛。",
+                status=AnswerStatus.OK,
+                route=Route.GRAPH,
+                mode="graph",
+                graph_path="nl2cypher",
+                cypher="MATCH (d:Disease)-[:has_symptom]->(x) RETURN x.name AS name LIMIT 20",
+            )
+        ),
+        settings=settings,
+        as_role="user",
+    )
+    graph_client.post("/v1/chat", json={"question": "高血压有什么症状", "mode": "graph"})
+    rag_client = make_client(
+        qa=FakeQA(Answer(text="文献回答", status=AnswerStatus.OK, route=Route.RAG, mode="rag")),
+        settings=settings,
+        as_role="user",
+    )
+    rag_client.post("/v1/chat", json={"question": "限盐怎么做", "mode": "rag"})
+
+    admin = make_client(settings=settings, as_role="admin")
+    body = admin.get("/v1/admin/records").json()
+    assert body["summary"] == {
+        "total": 2,
+        "template": 0,
+        "nl2cypher": 1,
+        "none": 0,
+        "gate_blocked": 0,
+    }
+
+    only_generated = admin.get("/v1/admin/records", params={"graph_path": "nl2cypher"}).json()
+    assert [item["question"] for item in only_generated["items"]] == ["高血压有什么症状"]
+    assert only_generated["items"][0]["graph_path"] == "nl2cypher"
+
+    # 非枚举值直接被接口挡下，避免拼错参数静默返回全量
+    assert admin.get("/v1/admin/records", params={"graph_path": "drop"}).status_code == 422
+
+
+def test_generated_cypher_is_echoed_and_stored_with_the_message():
+    settings = make_settings()
+    cypher = "MATCH (d:Disease {name: $name})-[:recommand_drug]->(x) RETURN x.name AS name LIMIT 20"
+    client = make_client(
+        qa=FakeQA(
+            Answer(
+                text="根据知识图谱：硝苯地平。",
+                status=AnswerStatus.OK,
+                route=Route.GRAPH,
+                mode="graph",
+                graph_path="nl2cypher",
+                cypher=cypher,
+            )
+        ),
+        settings=settings,
+        as_role="user",
+    )
+    response = client.post("/v1/chat", json={"question": "高血压吃什么药", "mode": "graph"})
+    body = response.json()
+    assert body["meta"]["cypher"] == cypher
+    assert body["meta"]["graph_path"] == "nl2cypher"
+
+    detail = client.get(f"/v1/conversations/{body['conversation_id']}").json()
+    assistant = [item for item in detail["messages"] if item["role"] == "assistant"][0]
+    # 回显要能在刷新后还在：说明它随消息一起落库了
+    assert assistant["cypher"] == cypher
+    assert assistant["graph_path"] == "nl2cypher"
+
+
 def test_qa_record_handled_toggle_and_delete():
     settings = make_settings()
     make_client(qa=FakeQA(), settings=settings, as_role="user").post(

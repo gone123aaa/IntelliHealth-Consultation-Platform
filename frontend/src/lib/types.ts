@@ -41,6 +41,12 @@ export interface ChatMeta {
   cached: boolean
   elapsed_ms: number
   degraded: boolean
+  /** 图谱走的路：template / nl2cypher / none；非图谱路线为 null。 */
+  graph_path?: string | null
+  /** 资格判定结论（被门槛拦下或结果被锚定校验丢弃时非空）。 */
+  gate?: string | null
+  /** 实际执行的生成式查询（最多 500 字），仅生成式回答有值。 */
+  cypher?: string | null
 }
 
 export interface ChatResponse {
@@ -71,6 +77,10 @@ export interface ConversationMessage {
   agent_trace: AgentTraceItem[]
   elapsed_ms: number
   created_at: string
+  /** 图谱走的路（template / nl2cypher / none）；随消息落库，刷新后仍可回显。 */
+  graph_path?: string | null
+  gate?: string | null
+  cypher?: string | null
 }
 
 /** 会话摘要（列表用）。 */
@@ -155,10 +165,24 @@ export interface QaRecord {
   answer: string
   /** 管理员标过「已看过」之后不再出现在待改进列表里。 */
   handled: boolean
+  /** 图谱走的路：template / nl2cypher / none；非图谱路线为 null。 */
+  graph_path: string | null
+  /** 资格判定结论；被门槛拦下或结果被锚定校验丢弃时非空。 */
+  gate: string | null
+}
+
+/** 本页记录的图谱路径分布（筛选栏上的计数）。 */
+export interface QaRecordSummary {
+  total: number
+  template: number
+  nl2cypher: number
+  none: number
+  gate_blocked: number
 }
 
 export interface QaRecordListResponse {
   items: QaRecord[]
+  summary: QaRecordSummary
 }
 
 export interface ComponentHealth {

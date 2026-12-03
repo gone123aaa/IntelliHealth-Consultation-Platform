@@ -124,6 +124,30 @@ def test_natural_returns_names_and_reraises_validation_failure():
         recall.natural("高血压有什么症状", "高血压")
 
 
+PROBE_HIT = GraphResult(rows=({"hit": 1},), columns=("hit",))
+
+
+def test_generated_cypher_is_echoed_and_clipped():
+    long_cypher = "MATCH (d:Disease) " + "WHERE d.name = $name " * 40 + "RETURN d.name AS name"
+    recall = make_recall(
+        ScriptedGraph([EMPTY, HIT, PROBE_HIT]),
+        StubPlanner(GraphQuery(cypher=long_cypher, params={})),
+        gate_mode=2,
+    )
+    result = recall.recall(ctx())
+    assert result.path == "nl2cypher"
+    assert result.status is AnswerStatus.OK
+    assert result.cypher is not None
+    assert len(result.cypher) <= 500
+    assert result.cypher.endswith("…")
+
+
+def test_template_path_has_no_cypher():
+    result = make_recall(ScriptedGraph([HIT])).recall(ctx())
+    assert result.path == "template"
+    assert result.cypher is None
+
+
 def test_natural_reports_graph_failure_as_exception():
     recall = make_recall(ScriptedGraph([GraphUnavailableError("refused")]), StubPlanner(GOOD_QUERY))
     with pytest.raises(GraphUnavailableError):

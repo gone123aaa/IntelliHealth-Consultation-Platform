@@ -22,6 +22,7 @@ import {
   type ErrorEvent,
   type HealthResponse,
   type QaRecord,
+  type QaRecordSummary,
   type ReindexStatus,
 } from '../lib/types'
 import styles from './Admin.module.css'
@@ -74,6 +75,28 @@ const RECORD_FILTERS: Array<{ value: string; label: string }> = [
   { value: 'error', label: '报错' },
 ]
 
+/** 图谱路径：模板是确定性的，生成是模型写的，未命中说明模板和门槛都没放行。 */
+const PATH_FILTERS: Array<{ value: '' | 'template' | 'nl2cypher' | 'none'; label: string }> = [
+  { value: '', label: '全部路径' },
+  { value: 'template', label: '模板' },
+  { value: 'nl2cypher', label: '自动生成' },
+  { value: 'none', label: '未命中图谱' },
+]
+
+const PATH_TEXT: Record<string, string> = {
+  template: '模板',
+  nl2cypher: '自动生成',
+  none: '未命中图谱',
+}
+
+/** 门槛结论换成中文：业务看的是「为什么没答」，不是原因码。 */
+const GATE_TEXT: Record<string, string> = {
+  no_graph_intent: '问题没有对应图谱关系',
+  no_anchor: '问题里没有图谱实体',
+  result_not_anchored: '结果没有挂在实体上',
+  intent_anchor: '放到生成式查询',
+}
+
 function clock(ts: string): string {
   return ts.replace('T', ' ').replace('Z', '')
 }
@@ -99,6 +122,8 @@ export default function Admin() {
   const [level, setLevel] = useState('')
   const [records, setRecords] = useState<QaRecord[]>([])
   const [recordFilter, setRecordFilter] = useState('poor')
+  const [pathFilter, setPathFilter] = useState<'' | 'template' | 'nl2cypher' | 'none'>('')
+  const [recordSummary, setRecordSummary] = useState<QaRecordSummary | null>(null)
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [savingKey, setSavingKey] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -140,14 +165,18 @@ export default function Admin() {
     }
   }, [])
 
-  const loadRecords = useCallback(async (filter: string) => {
-    try {
-      const value = await adminRecords(60, filter || undefined)
-      setRecords(value.items)
-    } catch (error) {
-      setNotice(error instanceof ApiError ? error.message : '问答记录读取失败')
-    }
-  }, [])
+  const loadRecords = useCallback(
+    async (filter: string, path: '' | 'template' | 'nl2cypher' | 'none' = '') => {
+      try {
+        const value = await adminRecords(60, filter || undefined, path || undefined)
+        setRecords(value.items)
+        setRecordSummary(value.summary)
+      } catch (error) {
+        setNotice(error instanceof ApiError ? error.message : '问答记录读取失败')
+      }
+    },
+    [],
+  )
 
   /** 轮询重建进度：只在 running 为真时挂定时器，结束后按 ok 决定提示内容。 */
   const startPolling = useCallback(() => {
@@ -228,7 +257,7 @@ export default function Admin() {
     try {
       await setRecordHandled(item.id, !item.handled)
       setRecords((prev) => prev.map((row) => (row.id === item.id ? { ...row, handled: !row.handled } : row)))
-      if (recordFilter === 'poor') void loadRecords('poor')
+      if (recordFilter === 'poor') void loadRecords('poor', pathFilter)
     } catch (caught) {
       setNotice(caught instanceof ApiError ? caught.message : '标记失败')
     }
@@ -416,13 +445,13 @@ export default function Admin() {
                   data-active={recordFilter === item.value}
                   onClick={() => {
                     setRecordFilter(item.value)
-                    void loadRecords(item.value)
+                    void loadRecords(item.value, pathFilter)
                   }}
                 >
                   {item.label}
                 </button>
               ))}
-              <button type="button" className={styles.ghost} onClick={() => void loadRecords(recordFilter)}>
+              <button type="button" className={styles.ghost} onClick={() => void loadRecords(recordFilter, pathFilter)}>
                 刷新
               </button>
               <button type="button" className={styles.ghost} onClick={clearRecordList}>
@@ -433,6 +462,31 @@ export default function Admin() {
           <p className={styles.hintBlock}>
             保留问题和回答原文，用来找出「答不了」的问题；只保留最近 500 条，仅管理员可见。
           </p>
+
+          <div className={styles.pathRow}>
+            <span className={styles.pathLabel}>图谱路径</span>
+            {PATH_FILTERS.map((item) => (
+              <button
+                key={item.value || 'all'}
+                type="button"
+                className={styles.chip}
+                data-active={pathFilter === item.value}
+                onClick={() => {
+                  setPathFilter(item.value)
+                  void loadRecords(recordFilter, item.value)
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+            {recordSummary && (
+              <span className={`${styles.pathSummary} tnum`}>
+                本页 {recordSummary.total} 条 · 模板 {recordSummary.template} · 生成{' '}
+                {recordSummary.nl2cypher} · 未命中 {recordSummary.none} · 门槛拦下{' '}
+                {recordSummary.gate_blocked}
+              </span>
+            )}
+          </div>
 
           {records.length === 0 ? (
             <p className={styles.muted}>
@@ -448,6 +502,7 @@ export default function Admin() {
                       <span className={styles.recordQ}>{item.question}</span>
                       <span className={styles.recordMeta}>
                         {modeText(item.mode)} · {item.elapsed_ms} ms · {item.evidence_count} 条依据
+                        {item.graph_path ? ` · ${PATH_TEXT[item.graph_path] ?? item.graph_path}` : ''}
                       </span>
                     </summary>
                     <div className={styles.recordBody}>
@@ -455,6 +510,12 @@ export default function Admin() {
                       <p className={styles.recordQuestion}>{item.question}</p>
                       <p className={styles.recordLabel}>答</p>
                       <p className={styles.recordAnswer}>{item.answer}</p>
+                      {item.gate && (
+                        <p className={styles.recordGate}>
+                          门槛：{GATE_TEXT[item.gate.replace(/^shadow:/, '')] ?? item.gate}
+                          {item.gate.startsWith('shadow:') ? '（影子期，仅记录未拦截）' : ''}
+                        </p>
+                      )}
                       <div className={styles.recordActions}>
                         <span className={styles.muted}>
                           {item.username} · {clock(item.ts)}

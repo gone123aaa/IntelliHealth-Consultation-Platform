@@ -209,6 +209,12 @@
   white-space: pre-wrap;
 }
 
+.recordGate {
+  margin-top: var(--sp-3);
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
 .recordActions {
   display: flex;
   align-items: center;
@@ -421,4 +427,27 @@
 .chip[data-active='true'] {
   border-color: var(--pine);
   color: var(--pine);
+}
+
+/* 图谱路径筛选：第二行，与状态筛选同一套 chip 样式，但带本页计数 */
+.pathRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0 var(--sp-4);
+  padding-top: var(--sp-3);
+  border-top: 1px dashed var(--rule);
+}
+
+.pathLabel {
+  color: var(--mist);
+  font-size: var(--fs-12);
+  letter-spacing: 0.1em;
+}
+
+.pathSummary {
+  margin-left: auto;
+  color: var(--mist);
+  font-size: var(--fs-12);
 }

@@ -257,6 +257,7 @@ class ChatMeta(BaseModel):
             agent 模式也记录（按工具实际走过的路，生成式优先）。
         gate: 图谱资格判定结论；影子模式下被拦的问题以 shadow: 前缀出现；
             agent 模式下生成结果被锚定校验丢弃时为 result_not_anchored。
+        cypher: 实际执行的生成式查询（最多 500 字），仅 graph 模式的生成式回答有值。
     """
 
     intent: str | None = None
@@ -270,6 +271,7 @@ class ChatMeta(BaseModel):
     degraded: bool = False
     graph_path: str | None = None
     gate: str | None = None
+    cypher: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -360,6 +362,9 @@ class ConversationMessage(BaseModel):
         notes: 说明列表。
         elapsed_ms: 服务端耗时。
         created_at: 写入时间。
+        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱路线为空。
+        gate: 资格判定结论（含 agent 的 result_not_anchored）。
+        cypher: 实际执行的生成式查询（最多 500 字），仅生成式结果有值。
     """
 
     id: int
@@ -373,6 +378,9 @@ class ConversationMessage(BaseModel):
     agent_trace: list[TraceItem] = Field(default_factory=list)
     elapsed_ms: int = 0
     created_at: str
+    graph_path: str | None = None
+    gate: str | None = None
+    cypher: str | None = None
 
 
 class ConversationDetail(ConversationItem):
@@ -427,14 +435,34 @@ class QaRecordItem(BaseModel):
     gate: str | None = None
 
 
+class QaRecordSummary(BaseModel):
+    """本页记录的图谱路径分布（管理端筛选栏上的计数）。
+
+    Attributes:
+        total: 本页记录数。
+        template: 走了模板的条数。
+        nl2cypher: 走了生成式查询的条数。
+        none: 图谱未命中的条数（含被门槛拦下）。
+        gate_blocked: 被资格门槛拦下的条数（gate 非空）。
+    """
+
+    total: int = 0
+    template: int = 0
+    nl2cypher: int = 0
+    none: int = 0
+    gate_blocked: int = 0
+
+
 class QaRecordListResponse(BaseModel):
     """问答记录列表。
 
     Attributes:
         items: 记录列表，按时间倒序。
+        summary: 本页的图谱路径分布。
     """
 
     items: list[QaRecordItem]
+    summary: QaRecordSummary = Field(default_factory=QaRecordSummary)
 
 
 class QaRecordPatch(BaseModel):

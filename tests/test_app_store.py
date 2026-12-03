@@ -86,6 +86,52 @@ def test_recent_qa_filters_and_limit(tmp_path: Path):
     assert len(store.recent_qa(limit=999)) == 4
 
 
+def test_recent_qa_filters_by_graph_path(tmp_path: Path):
+    store = AppStore(tmp_path / "app.db")
+    for index, path in enumerate(("template", "nl2cypher", "none", None), start=1):
+        store.record_qa(
+            username="consultant",
+            role="user",
+            mode="graph",
+            route="graph",
+            status="ok",
+            intent="DISEASE_SYMPTOM",
+            elapsed_ms=index,
+            evidence_count=0,
+            degraded=False,
+            cached=False,
+            question=f"q{index}",
+            answer="a",
+            graph_path=path,
+            gate="no_graph_intent" if path == "none" else None,
+        )
+    assert [row["question"] for row in store.recent_qa(graph_path="template")] == ["q1"]
+    assert [row["question"] for row in store.recent_qa(graph_path="nl2cypher")] == ["q2"]
+    # 旧记录（列为 NULL）不会被具体路径命中，也不会被误当成 none
+    assert [row["question"] for row in store.recent_qa(graph_path="none")] == ["q3"]
+    assert len(store.recent_qa()) == 4
+    assert store.recent_qa(graph_path="none")[0]["gate"] == "no_graph_intent"
+
+
+def test_message_keeps_graph_trace_and_cypher(tmp_path: Path):
+    store = AppStore(tmp_path / "app.db")
+    conversation = store.create_conversation(username="consultant", title="t", max_per_user=5)
+    assert conversation is not None
+    store.append_message(
+        conversation_id=conversation["id"],
+        mode="graph",
+        role="assistant",
+        text="根据知识图谱：头痛。",
+        max_messages=10,
+        graph_path="nl2cypher",
+        gate=None,
+        cypher="MATCH (d:Disease) RETURN d.name AS name",
+    )
+    message = store.list_messages(conversation["id"])[0]
+    assert message["graph_path"] == "nl2cypher"
+    assert message["cypher"] == "MATCH (d:Disease) RETURN d.name AS name"
+
+
 def test_qa_handled_toggle_and_clear(tmp_path: Path):
     store = AppStore(tmp_path / "app.db")
     write_qa(store, 1)

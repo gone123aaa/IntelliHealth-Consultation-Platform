@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -52,6 +53,7 @@ from contexts.medical_qa.interfaces.schema import (
     QaRecordItem,
     QaRecordListResponse,
     QaRecordPatch,
+    QaRecordSummary,
     ServiceInfo,
     SessionResponse,
     TraceItem,
@@ -281,6 +283,9 @@ def create_app(container: Container | None = None) -> FastAPI:
                 agent_trace=[TraceItem(**item) for item in (row.get("agent_trace") or [])],
                 elapsed_ms=int(row.get("elapsed_ms") or 0),
                 created_at=row["created_at"],
+                graph_path=row.get("graph_path"),
+                gate=row.get("gate"),
+                cypher=row.get("cypher"),
             )
             for row in store.list_messages(conversation_id)
         ]
@@ -463,6 +468,9 @@ def create_app(container: Container | None = None) -> FastAPI:
                 ],
                 elapsed_ms=answer.elapsed_ms,
                 max_messages=settings.conversation_max_messages,
+                graph_path=answer.graph_path,
+                gate=answer.gate,
+                cypher=answer.cypher,
             )
         except Exception:
             logger.warning("failed to append conversation message", exc_info=True)
@@ -488,6 +496,7 @@ def create_app(container: Container | None = None) -> FastAPI:
                 degraded=answer.degraded,
                 graph_path=answer.graph_path,
                 gate=answer.gate,
+                cypher=answer.cypher,
             ),
             conversation_id=conversation["id"],
             message_id=message_id,
@@ -586,6 +595,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         limit: int = 50,
         status: str | None = None,
         handled: bool | None = None,
+        graph_path: Literal["template", "nl2cypher", "none"] | None = None,
         _: Session = Depends(admin_user),
     ) -> QaRecordListResponse:
         """返回最近的问答记录。
@@ -594,16 +604,25 @@ def create_app(container: Container | None = None) -> FastAPI:
             limit: 最多返回条数（服务端收敛到 1~200）。
             status: `poor` 表示只看依据不足与错误，其它值按状态精确过滤。
             handled: 是否已处理；None 表示全部。
+            graph_path: 按图谱路径筛选（template / nl2cypher / none）；
+                None 表示全部。旧记录的该列为空，不会命中这三个值。
 
         Returns:
-            按时间倒序的记录列表。
+            按时间倒序的记录列表，附本页的图谱路径分布。
         """
-        return QaRecordListResponse(
-            items=[
-                QaRecordItem(**row)
-                for row in store.recent_qa(limit=limit, status=status, handled=handled)
-            ]
+        rows = store.recent_qa(
+            limit=limit, status=status, handled=handled, graph_path=graph_path
         )
+        items = [QaRecordItem(**row) for row in rows]
+        summary = QaRecordSummary(total=len(items), gate_blocked=sum(1 for i in items if i.gate))
+        for item in items:
+            if item.graph_path == "template":
+                summary.template += 1
+            elif item.graph_path == "nl2cypher":
+                summary.nl2cypher += 1
+            elif item.graph_path == "none":
+                summary.none += 1
+        return QaRecordListResponse(items=items, summary=summary)
 
     @app.patch("/v1/admin/records/{record_id}", tags=["admin"])
     def update_record(

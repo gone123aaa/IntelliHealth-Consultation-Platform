@@ -77,6 +77,9 @@ ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
 _DRUG_INTENTS = (Intent.DISEASE_DRUG, Intent.DRUG_DISEASE)
 
+# 生成式查询回显的上限：够看清查询结构，又不至于把响应撑大
+CYPHER_ECHO_LIMIT = 500
+
 
 class PlannerLike(Protocol):
     """NL2Cypher 生成器的最小接口。"""
@@ -116,6 +119,7 @@ class RecallResult:
         path: 本段走的路（template / nl2cypher / none），写入 meta 供统计。
         gate: 资格判定结果（允许原因、拦截原因或 shadow: 前缀），被拦时非空。
         empty: 查询本身没取到任何行（单发入口用它给调用方不同的文案）。
+        cypher: 实际执行的生成式查询（截断 500 字），供前端折叠回显。
     """
 
     text: str = ""
@@ -128,6 +132,7 @@ class RecallResult:
     path: str = "none"
     gate: str | None = None
     empty: bool = False
+    cypher: str | None = None
 
 
 class SegmenterLike(Protocol):
@@ -365,7 +370,7 @@ class GraphRecall:
             LLMUnavailableError: 模型不可用。
         """
         started = time.perf_counter()
-        result = self._generate_and_execute(question, name, None, self._schema(None))
+        result, _ = self._generate_and_execute(question, name, None, self._schema(None))
         timings = {"graph": _ms(started)}
         names = _names(result)
         if not names:
@@ -481,7 +486,7 @@ class GraphRecall:
 
         for _attempt in range(1 + self._max_retry):
             try:
-                result = self._generate_and_execute(ctx.text, name, last_error, schema)
+                result, cypher = self._generate_and_execute(ctx.text, name, last_error, schema)
             except GraphUnavailableError as exc:
                 logger.warning("nl2cypher execution failed: %s", exc.detail)
                 return self._failed(timings, "知识图谱查询失败")
@@ -509,6 +514,7 @@ class GraphRecall:
                     path="nl2cypher",
                     gate=gate_value,
                     empty=True,
+                    cypher=_clip(cypher),
                 )
             names = _names(result)
             if self._gate_mode >= 1 and names:
@@ -528,6 +534,7 @@ class GraphRecall:
                             intent=intent_value,
                             path="nl2cypher",
                             gate=REASON_RESULT_NOT_ANCHORED,
+                            cypher=_clip(cypher),
                         )
                     # 影子模式：只有「本来就该放行」的问题才记成锚定失败，
                     # 否则会把「该不该生成」的结论盖掉，灰度统计就失真了
@@ -549,6 +556,7 @@ class GraphRecall:
                 intent=intent_value,
                 path="nl2cypher",
                 gate=gate_value,
+                cypher=_clip(cypher),
             )
 
         timings["graph"] = _ms(started)
@@ -566,7 +574,7 @@ class GraphRecall:
 
     def _generate_and_execute(
         self, question: str, name: str | None, hint: str | None, schema: GraphSchema
-    ) -> GraphResult:
+    ) -> tuple[GraphResult, str]:
         """生成 → 结构校验 → 预演 → 执行（唯一的生成式查询实现）。
 
         Args:
@@ -576,7 +584,7 @@ class GraphRecall:
             schema: 结构白名单。
 
         Returns:
-            查询结果。
+            (查询结果, 实际执行的 Cypher)，后者供前端折叠回显。
 
         Raises:
             LLMUnavailableError: 未注入生成器或模型不可用。
@@ -589,7 +597,7 @@ class GraphRecall:
         verify_schema(query.cypher, schema)
         if self._inspector is not None:
             self._inspector.explain(query)
-        return self._graph.execute(query)
+        return self._graph.execute(query), query.cypher
 
     def _anchored(self, anchors: Sequence[Entity], names: Sequence[str]) -> bool:
         """校验结果是否挂在每个锚点上（R3）。
@@ -673,6 +681,20 @@ class GraphRecall:
             status=AnswerStatus.ERROR,
             failed=True,
         )
+
+
+def _clip(cypher: str, limit: int = CYPHER_ECHO_LIMIT) -> str:
+    """截断生成式查询，避免把超长语句塞进响应与会话记录。
+
+    Args:
+        cypher: 实际执行的 Cypher。
+        limit: 最大字符数。
+
+    Returns:
+        不超过 limit 的语句；被截断时以省略号结尾。
+    """
+    text = " ".join(cypher.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _names(result: GraphResult) -> list[str]:

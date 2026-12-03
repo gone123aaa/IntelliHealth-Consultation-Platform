@@ -186,9 +186,14 @@ export function adminHealthDeep(): Promise<HealthResponse> {
   return request<HealthResponse>('/v1/admin/health/deep', { method: 'POST' }, 90_000)
 }
 
-export function adminRecords(limit = 50, status?: string): Promise<QaRecordListResponse> {
+export function adminRecords(
+  limit = 50,
+  status?: string,
+  graphPath?: 'template' | 'nl2cypher' | 'none',
+): Promise<QaRecordListResponse> {
   const query = new URLSearchParams({ limit: String(limit) })
   if (status) query.set('status', status)
+  if (graphPath) query.set('graph_path', graphPath)
   return request<QaRecordListResponse>(`/v1/admin/records?${query.toString()}`)
 }
 

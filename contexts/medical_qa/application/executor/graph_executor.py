@@ -158,6 +158,7 @@ class GraphExecutor:
             notes=segment.notes,
             graph_path=segment.path,
             gate=segment.gate,
+            cypher=segment.cypher,
         )
 
     def collect(self, ctx: ExecContext) -> GraphSegment:
