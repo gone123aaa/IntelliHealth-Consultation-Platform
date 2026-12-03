@@ -297,11 +297,16 @@ class GraphExecutor:
             图谱段。
         """
         parts: list[str] = []
+        misses: list[str] = []
         evidence: list[Evidence] = []
         for hop, result in facts:
             formatted = format_answer(hop.intent, hop.entity, result)
-            if formatted.text:
+            # 状态以 format_answer 的结论为准：属性为空时它给的是「没找到」文案 + insufficient，
+            # 不能再因为「文本非空」把它算成成功（否则用户看到没找到、徽标却是正常）
+            if formatted.status is AnswerStatus.OK:
                 parts.append(formatted.text)
+            elif formatted.text:
+                misses.append(formatted.text)
             evidence.append(
                 Evidence(
                     kind=EvidenceKind.GRAPH,
@@ -310,13 +315,14 @@ class GraphExecutor:
                 )
             )
 
-        text = "\n".join(parts).strip()
+        answered = bool(parts)
+        text = "\n".join(parts if answered else misses).strip()
         return GraphSegment(
             text=text or INSUFFICIENT_TEXT,
             evidence=tuple(evidence),
             timings=timings,
             notes=tuple(notes),
-            status=AnswerStatus.OK if parts else AnswerStatus.INSUFFICIENT,
+            status=AnswerStatus.OK if answered else AnswerStatus.INSUFFICIENT,
             intent=intent_value,
         )
 

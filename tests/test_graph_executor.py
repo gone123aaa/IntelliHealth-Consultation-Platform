@@ -310,3 +310,14 @@ def test_allow_nl2cypher_false_returns_insufficient():
     ).run(ctx())
     assert answer.status is AnswerStatus.INSUFFICIENT
     assert planner.calls == []
+
+def test_empty_property_is_insufficient_not_ok():
+    """属性为空时状态必须是 insufficient：文案说没找到，徽标不能显示正常。"""
+    row = GraphResult(rows=({'name': '无标题文档', 'desc': ''},), columns=('name', 'desc'))
+    answer = make_executor(
+        ScriptedGraph([row]),
+        entities=[Entity(name='无标题文档', label=EntityLabel.DISEASE)],
+        classification=Classification(Intent.DISEASE_DESC, 0.9),
+    ).run(ctx('无标题文档是什么病'))
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert '暂时没有找到' in answer.text
