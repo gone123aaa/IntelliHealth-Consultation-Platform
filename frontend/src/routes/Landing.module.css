@@ -74,6 +74,8 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+  /* 把暖褐的素材往松墨/薄荷这一族里拉一点，别让首屏色调和下方脱节 */
+  filter: saturate(0.92) hue-rotate(-10deg) brightness(0.96);
   /* 极慢的推近：让画面"活着"，但不抢字 */
   animation: drift 26s var(--ease-soft) infinite alternate;
 }
@@ -100,7 +102,7 @@
 .heroTitle {
   color: #f7fcfa;
   font-family: var(--font-serif);
-  font-size: 64px;
+  font-size: 68px;
   font-weight: 600;
   line-height: 1.24;
   letter-spacing: 0.005em;
@@ -219,12 +221,17 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  border: 1px solid rgba(19, 50, 44, 0.06);
   border-radius: var(--radius-xl);
   background: #fff;
 }
 
+/* 宽磁贴换成"左图右文"：三块长得一样就不会有主次 */
 .tile[data-wide='true'] {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: stretch;
 }
 
 .tileImage {
@@ -234,21 +241,22 @@
 }
 
 .tile[data-wide='true'] .tileImage {
-  height: 420px;
+  height: 100%;
+  min-height: 400px;
 }
 
 .tileBody {
   padding: var(--sp-6) var(--sp-6) var(--sp-7);
 }
 
-.tileKicker {
-  color: var(--mist);
-  font-size: var(--fs-12);
-  letter-spacing: 0.14em;
+.tile[data-wide='true'] .tileBody {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--sp-8);
 }
 
 .tileTitle {
-  margin-top: var(--sp-2);
   font-family: var(--font-serif);
   font-size: var(--fs-28);
   font-weight: 600;
@@ -309,68 +317,41 @@
   margin-bottom: var(--sp-2);
   color: var(--amber-soft);
   font-size: var(--fs-13, 13px);
-  letter-spacing: 0.06em;
 }
 
-/* --- 规模：一行数字 --- */
-.numbers {
-  padding: var(--sp-9) var(--sp-6) var(--sp-10);
-  background: var(--dawn);
-}
-
-.numberRow {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--sp-6);
+/* --- 为什么是我们：一行一条的规格表 --- */
+.spec {
   margin-top: var(--sp-7);
 }
 
-.numberCell {
-  display: flex;
-  flex-direction: column-reverse;
-  gap: var(--sp-2);
-  padding-top: var(--sp-4);
+.specRow {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--sp-6);
+  padding: var(--sp-5) 0;
   border-top: 1px solid var(--rule);
 }
 
-.numberValue {
+.specRow:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+
+.specTerm {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
   font-family: var(--font-serif);
-  font-size: 52px;
+  font-size: var(--fs-22);
   font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: 0.01em;
+  line-height: 1.4;
 }
 
-.numberLabel {
-  color: var(--mist);
-  font-size: var(--fs-14);
-}
-
-/* --- 为什么是我们：四列 --- */
-.whyGrid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--sp-6);
-  margin-top: var(--sp-7);
-}
-
-.whyItem h3 {
-  margin-top: var(--sp-4);
-  font-size: var(--fs-17);
-  font-weight: 600;
-}
-
-.whyItem p {
-  margin-top: var(--sp-2);
+.specText {
+  max-width: 620px;
+  align-self: center;
   color: var(--ink-soft);
-  font-size: var(--fs-14);
+  font-size: var(--fs-15);
   line-height: 1.95;
-}
-
-.whyIcon {
-  display: inline-flex;
-  color: var(--pine);
-  opacity: 0.72;
 }
 
 /* --- 关于 --- */
@@ -418,26 +399,50 @@
 
 /* --- 页脚 --- */
 .footer {
-  padding: var(--sp-6);
+  padding: var(--sp-7) var(--sp-6) var(--sp-6);
   background: var(--dawn);
   border-top: 1px solid var(--rule);
 }
 
-.footerInner {
+.footerCols {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: var(--sp-5);
+  gap: var(--sp-8);
 }
 
 .footerBrand {
-  font-size: var(--fs-13, 13px);
+  font-size: var(--fs-14);
   color: var(--ink-soft);
 }
 
+.footerNav {
+  display: flex;
+  gap: var(--sp-6);
+  color: var(--ink-soft);
+  font-size: var(--fs-13, 13px);
+}
+
+.footerNav a:hover {
+  color: var(--pine);
+}
+
 .footerNote {
+  margin-top: var(--sp-2);
   color: var(--ink-faint);
   font-size: var(--fs-12);
+}
+
+.footerLegal {
+  margin-top: var(--sp-6);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--rule);
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+}
+
+.footerInner {
+  display: block;
 }
 
 /* --- 动效 --- */
@@ -500,18 +505,24 @@
   .sectionTitle {
     font-size: 36px;
   }
-  .numberValue {
-    font-size: 42px;
+  .tile[data-wide='true'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tile[data-wide='true'] .tileImage {
+    height: 320px;
+    min-height: 0;
   }
 }
 
 @media (max-width: 900px) {
   .tiles,
-  .numberRow,
-  .whyGrid,
   .statementList,
   .aboutGrid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .specRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-2);
   }
   .tileImage,
   .tile[data-wide='true'] .tileImage {

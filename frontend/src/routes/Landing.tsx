@@ -9,92 +9,35 @@ const NAV = [
   { href: '#about', label: '关于' },
 ]
 
-/** 能力磁贴：一块宽的 + 两块半宽，对应咨询的三个时刻。 */
+/** 三块能力：一块宽（人在用）+ 两块半宽（底座与交付）。顺序是"谁在用 → 靠什么 → 交付什么"。 */
 const CAPABILITIES = [
-  {
-    image: '/media/scene-herbs.webp',
-    alt: '木桌上摆着分装好的草本药材与玻璃罐',
-    kicker: '知识底座',
-    title: '图谱给事实，文献给解释',
-    text: '疾病、症状、药品、检查与饮食关系整理成知识图谱，再与医学文献相互印证。同一个问题，两路各给一半答案。',
-    wide: true,
-  },
   {
     image: '/media/scene-consult.webp',
     alt: '咨询人员戴着耳机，在明亮的房间里通过电脑为来访者提供健康咨询',
-    kicker: '咨询辅助',
     title: '一句话，几秒内有出处的参考',
-    text: '不用每次从零翻资料，也不会因为赶时间而跳过核对。',
+    text: '不用每次从零翻资料，也不会因为赶时间而跳过核对。答案、依据与判断都留在同一个界面里。',
+    wide: true,
+  },
+  {
+    image: '/media/scene-herbs.webp',
+    alt: '木桌上摆着分装好的草本药材与玻璃罐',
+    title: '图谱给事实，文献给解释',
+    text: '疾病、症状、药品、检查与饮食关系整理成知识图谱，再与医学文献相互印证。',
   },
   {
     image: '/media/scene-tea.webp',
     alt: '双手把泡好的草本茶倒入玻璃壶',
-    kicker: '流程支持',
     title: '看过什么，留在同一屏',
-    text: '回答、依据与判断都留在界面上，交接不必再靠记忆复述。',
+    text: '复核的人能看见你看到了什么，交接不必再靠记忆复述。',
   },
 ]
 
 const WHY = [
-  { icon: 'nodes', title: '知识有据', text: '万级知识节点、十万级关系，覆盖常见病、用药、检查与膳食。' },
-  { icon: 'quote', title: '出处可查', text: '每条建议都标着文献来源与页码，来访者可以自己点开看。' },
-  { icon: 'people', title: '新人可用', text: '把资深咨询师的判断路径固化成参考，降低对个人经验的依赖。' },
-  { icon: 'shield', title: '内网部署', text: '咨询内容不出企业网络，问答记录不写入对外服务。' },
+  { title: '知识有据', text: '万级知识节点、十万级关系，覆盖常见病、用药、检查与膳食。' },
+  { title: '出处可查', text: '每条建议都标着文献来源与页码，来访者可以自己点开看。' },
+  { title: '新人可用', text: '把资深咨询师的判断路径固化成参考，降低对个人经验的依赖。' },
+  { title: '内网部署', text: '咨询内容不出企业网络，问答记录不写入对外服务。' },
 ]
-
-const NUMBERS = [
-  { value: '8,808', label: '疾病' },
-  { value: '290,831', label: '图谱关系' },
-  { value: '33,023', label: '实体词条' },
-  { value: '50', label: '题四模式评测' },
-]
-
-function EdgeIcon({ name }: { name: string }) {
-  const common = {
-    width: 26,
-    height: 26,
-    viewBox: '0 0 26 26',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.5,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    'aria-hidden': true,
-  }
-  if (name === 'nodes') {
-    return (
-      <svg {...common}>
-        <circle cx="13" cy="6" r="2.6" />
-        <circle cx="6" cy="19" r="2.6" />
-        <circle cx="20" cy="19" r="2.6" />
-        <path d="M13 8.6 7.6 16.6M13 8.6l5.4 8M8.6 19h8.8" />
-      </svg>
-    )
-  }
-  if (name === 'quote') {
-    return (
-      <svg {...common}>
-        <path d="M8 5v16M18 5v16M8 13h10" />
-        <path d="M11 9h4M11 17h4" opacity=".5" />
-      </svg>
-    )
-  }
-  if (name === 'people') {
-    return (
-      <svg {...common}>
-        <circle cx="13" cy="9" r="3.4" />
-        <path d="M5.6 21c.6-4 3.6-6.4 7.4-6.4S19.8 17 20.4 21" />
-        <path d="M3 13.5c0-2 1.4-3.4 3-3.8M23 13.5c0-2-1.4-3.4-3-3.8" opacity=".45" />
-      </svg>
-    )
-  }
-  return (
-    <svg {...common}>
-      <path d="M13 3 5 6.5v6c0 5 3.4 8.6 8 10.5 4.6-1.9 8-5.5 8-10.5v-6L13 3Z" />
-      <path d="m9.5 13 2.6 2.6 4.6-5" />
-    </svg>
-  )
-}
 
 export default function Landing() {
   // 用户要求减少动效时不要让视频自动播放：底下就是一块沉稳的墨绿
@@ -142,11 +85,7 @@ export default function Landing() {
               <br />
               都有据可依
             </h1>
-            <p className={styles.heroLead}>
-              图谱给事实，文献给解释。
-              <br />
-              每一句建议背后，都能翻回原文。
-            </p>
+            <p className={styles.heroLead}>图谱给事实，文献给解释。每一句建议背后，都能翻回原文。</p>
             <p className={styles.heroActions}>
               <Link to="/chat" className={styles.heroCta}>
                 进入平台
@@ -177,7 +116,6 @@ export default function Landing() {
                 >
                   <img className={styles.tileImage} src={item.image} alt={item.alt} loading="lazy" />
                   <div className={styles.tileBody}>
-                    <p className={styles.tileKicker}>{item.kicker}</p>
                     <h3 className={styles.tileTitle}>{item.title}</h3>
                     <p className={styles.tileText}>{item.text}</p>
                   </div>
@@ -215,36 +153,18 @@ export default function Landing() {
           </div>
         </section>
 
-        {/* 规模：一行数字，不加任何装饰 */}
-        <section className={styles.numbers}>
-          <div className={styles.inner}>
-            <h2 className={styles.sectionTitle}>底子有多大</h2>
-            <dl className={styles.numberRow}>
-              {NUMBERS.map((item) => (
-                <div key={item.label} className={styles.numberCell}>
-                  <dt className={styles.numberLabel}>{item.label}</dt>
-                  <dd className={styles.numberValue}>{item.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </section>
-
-        {/* 为什么是我们：四列，不做卡片 */}
+        {/* 为什么是我们：做成一张"规格表"，一行一条，而不是四张小卡片 */}
         <section id="proof" className={styles.section}>
           <div className={styles.inner}>
             <h2 className={styles.sectionTitle}>为什么是我们</h2>
-            <div className={styles.whyGrid}>
+            <dl className={styles.spec}>
               {WHY.map((item) => (
-                <article key={item.title} className={styles.whyItem}>
-                  <span className={styles.whyIcon}>
-                    <EdgeIcon name={item.icon} />
-                  </span>
-                  <h3>{item.title}</h3>
-                  <p>{item.text}</p>
-                </article>
+                <div key={item.title} className={styles.specRow}>
+                  <dt className={styles.specTerm}>{item.title}</dt>
+                  <dd className={styles.specText}>{item.text}</dd>
+                </div>
               ))}
-            </div>
+            </dl>
           </div>
         </section>
 
@@ -271,9 +191,22 @@ export default function Landing() {
 
       <footer className={styles.footer}>
         <div className={`${styles.inner} ${styles.footerInner}`}>
-          <p className={styles.footerBrand}>大健康 AI 智能问述平台</p>
-          <p className={styles.footerNote}>
-            健康信息参考 · 不替代医生诊断 · 内容仅限企业内网使用
+          <div className={styles.footerCols}>
+            <div>
+              <p className={styles.footerBrand}>大健康 AI 智能问述平台</p>
+              <p className={styles.footerNote}>健康信息参考，不替代医生诊断。</p>
+            </div>
+            <nav className={styles.footerNav} aria-label="页脚导航">
+              {NAV.map((item) => (
+                <a key={item.href} href={item.href}>
+                  {item.label}
+                </a>
+              ))}
+              <Link to="/chat">进入平台</Link>
+            </nav>
+          </div>
+          <p className={styles.footerLegal}>
+            咨询内容仅在企业内网流转 · 问答记录仅管理员可见 · 演示环境账号见登录页
           </p>
         </div>
       </footer>
