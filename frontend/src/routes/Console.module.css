@@ -1,12 +1,15 @@
 .page {
   display: grid;
   grid-template-columns: var(--rail-w) minmax(640px, 1fr) 320px;
+  /* 行高写死：不写的话隐式行是 auto，长答案会把整行撑高、把输入框顶出视口 */
+  grid-template-rows: 100vh;
   height: 100vh;
   /* 浅色工作台：一层极淡的薄荷，和大面积的宣纸纹说再见 */
   background-color: var(--dawn);
   background-image: linear-gradient(180deg, rgba(227, 243, 238, 0.55), rgba(247, 252, 250, 0) 280px);
   background-repeat: no-repeat;
   color: var(--ink);
+  overflow: hidden;
 }
 
 /* 紧凑档：三栏在 1100–1279 之间收窄列宽，避免横向溢出。
@@ -253,6 +256,9 @@
   display: grid;
   grid-template-rows: auto 1fr auto;
   min-width: 0;
+  /* 网格行默认 min-height:auto：不给 0，长答案会把这一列撑高，输入框被顶出视口 */
+  min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--rice-line);
 }
 
