@@ -5,8 +5,9 @@
 - 对涉及用药/诊疗决策的问题，在免责之外再给一句就诊指引。
 
 主要定义：
-- 常量：DISCLAIMER / RISK_DISCLAIMER / VISIT_HINT / RISK_PATTERN / INSUFFICIENT_NOTE。
-- 函数：needs_boundary_note / boundary_note / disclaimer_for。
+- 常量：DISCLAIMER / RISK_DISCLAIMER / VISIT_HINT / RISK_PATTERN / INSUFFICIENT_NOTE /
+  CYPHER_INPUT_PATTERN / CYPHER_INPUT_REPLY。
+- 函数：needs_boundary_note / boundary_note / disclaimer_for / looks_like_cypher。
 
 需求 10.4/15：系统是健康信息咨询工具，不得表现为诊断结论或处方。
 """
@@ -27,6 +28,28 @@ RISK_PATTERN = re.compile(
 )
 
 INSUFFICIENT_NOTE = "当前可查到的资料不足以完整回答该问题，以下内容仅供参考。"
+
+# 用户把 Cypher 直接打进输入框（2026-12-03 实际遇到一次）：平台不执行手写语句，
+# 要把这话说明白，而不是当成开放问题回一句「没找到」
+CYPHER_INPUT_PATTERN = re.compile(
+    r"\b(?:MATCH|OPTIONAL\s+MATCH)\b[\s\S]*\b(?:RETURN|DELETE|DETACH|SET|CREATE|MERGE|CALL)\b",
+    re.IGNORECASE,
+)
+CYPHER_INPUT_REPLY = (
+    "这里不执行手写 Cypher。请用自然语言描述要查什么，例如「哪些病的症状是腹痛」。"
+)
+
+
+def looks_like_cypher(text: str) -> bool:
+    """判断输入像不像一段 Cypher 语句。
+
+    Args:
+        text: 用户原始输入。
+
+    Returns:
+        True 表示像手写查询，应直接提示改用自然语言。
+    """
+    return bool(CYPHER_INPUT_PATTERN.search(text or ""))
 
 
 def needs_boundary_note(text: str) -> bool:

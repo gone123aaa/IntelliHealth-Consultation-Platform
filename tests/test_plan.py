@@ -30,6 +30,15 @@ def test_duplicate_intents_are_collapsed():
     assert len(hops) == 1
 
 
+def test_same_name_different_label_keeps_only_first_hop():
+    # 「腹痛」既是症状又是病名：主意图在症状侧，就不再补病名侧那一跳，
+    # 否则回答里会先列「腹痛关联的病」再接一段「腹痛的症状」
+    symptom = Entity(name="腹痛", label=EntityLabel.SYMPTOM)
+    disease = Entity(name="腹痛", label=EntityLabel.DISEASE)
+    hops = plan_hops(Intent.SYMPTOM_DISEASE, [Intent.DISEASE_SYMPTOM], [symptom, disease])
+    assert [hop.intent for hop in hops] == [Intent.SYMPTOM_DISEASE]
+
+
 def test_non_graph_intent_produces_nothing():
     assert plan_hops(Intent.OPEN_QUESTION, [], [D]) == ()
 

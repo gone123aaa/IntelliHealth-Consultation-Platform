@@ -36,7 +36,7 @@ from contexts.medical_qa.domain.errors import (
     InvalidQueryError,
     LLMUnavailableError,
 )
-from contexts.medical_qa.domain.graph.cypher import build_query
+from contexts.medical_qa.domain.graph.cypher import build_count, build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer, relation_sentence
 from contexts.medical_qa.domain.graph.gate import (
     REASON_RESULT_NOT_ANCHORED,
@@ -47,6 +47,7 @@ from contexts.medical_qa.domain.graph.gate import (
 )
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
 from contexts.medical_qa.domain.graph.verification import verify_schema
+from contexts.medical_qa.domain.graph.validator import effective_limit, set_limit
 from contexts.medical_qa.domain.intent.classifier import Classification, IntentClassifier
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import (
@@ -79,6 +80,10 @@ _DRUG_INTENTS = (Intent.DISEASE_DRUG, Intent.DRUG_DISEASE)
 
 # 生成式查询回显的上限：够看清查询结构，又不至于把响应撑大
 CYPHER_ECHO_LIMIT = 500
+
+# 截断探测：把生成的语句 LIMIT 抬到这个值重跑一次，用来数总共多少条。
+# 1001 条名字约 10KB，只在真的顶到上限时才付这个代价。
+COUNT_PROBE_LIMIT = 2000
 
 
 class PlannerLike(Protocol):
@@ -310,6 +315,29 @@ class GraphRecall:
             return False
         return True
 
+    def _probe_total(self, query: GraphQuery) -> int | None:
+        """把同一语句的 LIMIT 抬高再跑一次，拿到精确行数。
+
+        Args:
+            query: 已经执行过的生成式查询。
+
+        Returns:
+            总行数；查询失败或失败到顶时返回 None。
+        """
+        probe = replace(
+            query,
+            cypher=set_limit(
+                query.cypher, COUNT_PROBE_LIMIT, max_limit=COUNT_PROBE_LIMIT
+            ),
+            max_limit=COUNT_PROBE_LIMIT,
+        )
+        try:
+            result = self._graph.execute(probe)
+        except GraphUnavailableError:
+            logger.warning("count probe failed")
+            return None
+        return len(result.rows)
+
     def _phrased_text(
         self, intent_value: str, name: str | None, names: Sequence[str], cypher: str
     ) -> str:
@@ -384,6 +412,7 @@ class GraphRecall:
         )
 
         facts: list[tuple[HopSpec, GraphResult]] = []
+        totals: dict[tuple[str, str], int] = {}
         drug_names: list[str] = []
         started = time.perf_counter()
         for hop in hops:
@@ -391,6 +420,7 @@ class GraphRecall:
             if result.empty:
                 continue
             facts.append((hop, result))
+            self._note_total(hop, result, totals)
             if hop.intent in _DRUG_INTENTS:
                 drug_names.extend(_names(result))
             if len(facts) >= self._max_hops:
@@ -412,7 +442,53 @@ class GraphRecall:
 
         if not facts:
             return None
-        return self._template_segment(facts, timings, notes, classification.intent.value)
+        return self._template_segment(
+            facts, totals, timings, notes, classification.intent.value
+        )
+
+    def _note_total(
+        self,
+        hop: HopSpec,
+        result: GraphResult,
+        totals: dict[tuple[str, str], int],
+    ) -> None:
+        """取数顶到上限时，另查一次真实总数。
+
+        只在真的被截断时才付这次查询：绝大多数固定问答一行都不用多查。
+
+        Args:
+            hop: 本跳意图与实体。
+            result: 本跳的查询结果。
+            totals: 原地写入的「跳 → 总数」表。
+        """
+        if len(result.rows) < self._limit:
+            return
+        total = self._count(hop)
+        if total is not None:
+            totals[hop.key] = total
+
+    def _count(self, hop: HopSpec) -> int | None:
+        """查某跳关系的真实总条数。
+
+        Args:
+            hop: 本跳意图与实体。
+
+        Returns:
+            总条数；意图没有计数查询或查询失败时返回 None。
+        """
+        query = build_count(hop.intent, hop.entity)
+        if query is None:
+            return None
+        try:
+            result = self._graph.execute(query)
+        except GraphUnavailableError:
+            return None
+        if not result.rows:
+            return None
+        value = result.rows[0].get("total")
+        if isinstance(value, (int, float)):
+            return int(value)
+        return None
 
     # --- 入口二：单发模板查询（agent 的 graph_template 工具） ---
     def template(
@@ -519,6 +595,7 @@ class GraphRecall:
     def _template_segment(
         self,
         facts: list[tuple[HopSpec, GraphResult]],
+        totals: dict[tuple[str, str], int],
         timings: dict[str, int],
         notes: list[str],
         intent_value: str,
@@ -527,6 +604,7 @@ class GraphRecall:
 
         Args:
             facts: 每跳的意图与结果。
+            totals: 被截断的那几跳的真实总数。
             timings: 已累计的耗时。
             notes: 已有说明。
             intent_value: 主意图值。
@@ -538,7 +616,9 @@ class GraphRecall:
         misses: list[str] = []
         evidence: list[Evidence] = []
         for hop, result in facts:
-            formatted = format_answer(hop.intent, hop.entity, result)
+            formatted = format_answer(
+                hop.intent, hop.entity, result, total=totals.get(hop.key)
+            )
             # 状态以 format_answer 的结论为准：属性为空时它给的是「没找到」文案 + insufficient，
             # 不能再因为「文本非空」把它算成成功（否则用户看到没找到、徽标却是正常）
             if formatted.status is AnswerStatus.OK:
@@ -595,7 +675,7 @@ class GraphRecall:
 
         for _attempt in range(1 + self._max_retry):
             try:
-                result, cypher = self._generate_and_execute(ctx.text, name, last_error, schema)
+                result, query = self._generate_and_execute(ctx.text, name, last_error, schema)
             except GraphUnavailableError as exc:
                 logger.warning("nl2cypher execution failed: %s", exc.detail)
                 return self._failed(timings, "知识图谱查询失败")
@@ -623,7 +703,7 @@ class GraphRecall:
                     path="nl2cypher",
                     gate=gate_value,
                     empty=True,
-                    cypher=_clip(cypher),
+                    cypher=_clip(query.cypher),
                 )
             names = _names(result)
             if self._gate_mode >= 1 and names:
@@ -643,20 +723,35 @@ class GraphRecall:
                             intent=intent_value,
                             path="nl2cypher",
                             gate=REASON_RESULT_NOT_ANCHORED,
-                            cypher=_clip(cypher),
+                            cypher=_clip(query.cypher),
                         )
                     # 影子模式：只有「本来就该放行」的问题才记成锚定失败，
                     # 否则会把「该不该生成」的结论盖掉，灰度统计就失真了
                     if decision.allowed:
                         gate_value = f"shadow:{REASON_RESULT_NOT_ANCHORED}"
             notes.append("该问题由自动生成的图谱查询回答")
+            # 取数顶到上限时另跑一次抬高 LIMIT 的同一语句，拿到精确总数：
+            # 生成的查询是模型写的，没法像模板那样改成 count(...)，只能重跑。
+            # 上限以语句里实际写的那一个为准（模型常自己写 LIMIT 20）。
+            capped = effective_limit(query.cypher) or self._limit
+            total = self._probe_total(query) if len(names) >= capped else None
+            truncated = total if total is not None and total > len(names) else None
+            text = self._phrased_text(intent_value, name, names, query.cypher)
+            if truncated is not None:
+                text = (
+                    f"{text.rstrip('。')}"
+                    f"（图谱里共 {truncated} 种，这里列出前 {len(names)} 种）。"
+                )
+            detail = "自动生成的图谱查询"
+            if truncated is not None:
+                detail = f"自动生成的图谱查询（共 {truncated} 种）"
             return RecallResult(
-                text=self._phrased_text(intent_value, name, names, cypher),
+                text=text,
                 evidence=(
                     Evidence(
                         kind=EvidenceKind.GRAPH,
                         title=name or "知识图谱",
-                        detail="自动生成的图谱查询",
+                        detail=detail,
                     ),
                 ),
                 timings=timings,
@@ -665,7 +760,7 @@ class GraphRecall:
                 intent=intent_value,
                 path="nl2cypher",
                 gate=gate_value,
-                cypher=_clip(cypher),
+                cypher=_clip(query.cypher),
             )
 
         timings["graph"] = _ms(started)
@@ -683,7 +778,7 @@ class GraphRecall:
 
     def _generate_and_execute(
         self, question: str, name: str | None, hint: str | None, schema: GraphSchema
-    ) -> tuple[GraphResult, str]:
+    ) -> tuple[GraphResult, GraphQuery]:
         """生成 → 结构校验 → 预演 → 执行（唯一的生成式查询实现）。
 
         Args:
@@ -693,7 +788,7 @@ class GraphRecall:
             schema: 结构白名单。
 
         Returns:
-            (查询结果, 实际执行的 Cypher)，后者供前端折叠回显。
+            (查询结果, 实际执行的查询)，后者供前端折叠回显与截断探测复用。
 
         Raises:
             LLMUnavailableError: 未注入生成器或模型不可用。
@@ -706,7 +801,7 @@ class GraphRecall:
         verify_schema(query.cypher, schema)
         if self._inspector is not None:
             self._inspector.explain(query)
-        return self._graph.execute(query), query.cypher
+        return self._graph.execute(query), query
 
     def _anchored(self, anchors: Sequence[Entity], names: Sequence[str]) -> bool:
         """校验结果是否挂在每个锚点上（R3）。

@@ -27,7 +27,7 @@ from contexts.medical_qa.domain.model import (
     Route,
 )
 
-MAX_ITEMS = 15
+MAX_ITEMS = 30
 MAX_PROPERTY_CHARS = 700
 
 
@@ -108,6 +108,7 @@ def format_answer(
     result: GraphResult,
     *,
     max_items: int = MAX_ITEMS,
+    total: int | None = None,
 ) -> Answer:
     """把图谱结果格式化为自然语言回答。
 
@@ -116,6 +117,7 @@ def format_answer(
         entity: 查询主体实体。
         result: 图谱查询结果。
         max_items: 关系结果最多展示的条数。
+        total: 这套关系的真实总条数（截断时由调用方另查）；None 表示未知。
 
     Returns:
         状态为 ok 的 Answer；结果为空或属性为空时返回 insufficient。
@@ -124,13 +126,7 @@ def format_answer(
     if result.empty:
         return _empty(entity, intent)
 
-    evidence = (
-        Evidence(
-            kind=EvidenceKind.GRAPH,
-            title=entity.name,
-            detail=f"{spec.label_cn}（知识图谱）",
-        ),
-    )
+    detail = f"{spec.label_cn}（知识图谱）"
 
     if spec.kind == "property":
         row: Mapping[str, Any] = result.rows[0]
@@ -145,13 +141,19 @@ def format_answer(
         if not names:
             return _empty(entity, intent)
         text = _relation_text(intent, entity.name, _join(names, max_items))
+        if total is not None and total > len(names):
+            # 取数上限截断了结果：必须写出真实总数，否则「只列了 30 条」会被读成「只有 30 条」
+            text = f"{text.rstrip('。')}（图谱里共 {total} 种，这里列出前 {len(names)} 种）。"
+            detail = f"{spec.label_cn}（知识图谱，共 {total} 种）"
 
     return Answer(
         text=text,
         status=AnswerStatus.OK,
         intent=intent.value,
         route=Route.GRAPH,
-        evidence=evidence,
+        evidence=(
+            Evidence(kind=EvidenceKind.GRAPH, title=entity.name, detail=detail),
+        ),
     )
 
 

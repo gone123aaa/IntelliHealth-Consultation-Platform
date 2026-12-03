@@ -6,7 +6,7 @@
 
 主要定义：
 - 常量：MAX_LIMIT 与三条校验正则。
-- 函数：validate（只读校验）、apply_limit（LIMIT 约束）、prepare（校验 + 约束）。
+- 函数：validate（只读校验）、apply_limit（LIMIT 约束）、set_limit（改写 LIMIT）、prepare（校验 + 约束）。
 
 安全要求（需求 13.1/13.2）：问答场景只允许查询，用户输入绝不能变成写操作。
 即使 NL2Cypher 被提示词注入，也必须在这里被拦下。
@@ -87,6 +87,41 @@ def apply_limit(cypher: str, limit: int = 20, max_limit: int = MAX_LIMIT) -> str
             return _LIMIT_NUM.sub(f"LIMIT {max_limit}", cypher, count=1)
         return cypher
     return f"{cypher}\nLIMIT {limit}"
+
+
+def set_limit(cypher: str, limit: int, max_limit: int = MAX_LIMIT) -> str:
+    """把语句的 LIMIT 直接改成指定值（截断探测用）。
+
+    与 `apply_limit` 的区别：这里**覆盖**已有 LIMIT，而不是「只收窄更大的」。
+
+    Args:
+        cypher: 待改写的语句。
+        limit: 新的行数上限。
+        max_limit: 允许的最大行数。
+
+    Returns:
+        带新 LIMIT 的语句。
+    """
+    limit = max(1, min(int(limit), max_limit))
+    if _LIMIT_NUM.search(cypher):
+        return _LIMIT_NUM.sub(f"LIMIT {limit}", cypher, count=1)
+    return f"{cypher}\nLIMIT {limit}"
+
+
+def effective_limit(cypher: str) -> int | None:
+    """读出语句里显式写的 LIMIT 值。
+
+    截断探测要用它判断「取到的行数是不是正好等于上限」——模型经常自己写 LIMIT 20，
+    比调用方的上限还小。
+
+    Args:
+        cypher: 待检查的语句。
+
+    Returns:
+        显式 LIMIT 的数字；没写 LIMIT 时返回 None。
+    """
+    match = _LIMIT_NUM.search(cypher)
+    return int(match.group(1)) if match else None
 
 
 def prepare(cypher: str, limit: int = 20, max_limit: int = MAX_LIMIT) -> str:

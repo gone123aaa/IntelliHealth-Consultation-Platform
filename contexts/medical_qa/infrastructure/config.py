@@ -83,7 +83,9 @@ class Settings(BaseSettings):
     chunk_overlap: int = 80
 
     # --- 检索 ---
-    graph_topk: int = 20
+    # 取数上限：正向关系最大 28 条（并发症 28、药品 23），30 让它们一次列全；
+    # 反向（症状/食物/药品/检查 → 疾病）最高 1001，靠截断探测报总数
+    graph_topk: int = 30
     vector_topk: int = 20
     rrf_k: int = 60
     final_topk: int = 6

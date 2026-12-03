@@ -79,6 +79,9 @@ class NL2Cypher:
         self._llm = llm
         self._limit = limit
         self._timeout_s = timeout_s
+        # 提示词里的行数上限跟着取数上限走，否则模型会自己写 LIMIT 20，
+        # 把「取 30 条」白白缩成 20 条
+        self._system = MEDICAL_GRAPH_SCHEMA.prompt(limit=limit)
 
     def generate(
         self,
@@ -108,7 +111,7 @@ class NL2Cypher:
             user += f"\n\n上一次生成的查询被拒绝，原因：{hint}\n请修正后重新只输出一段 Cypher。"
         try:
             raw = self._llm.complete(
-                SCHEMA_PROMPT, user, temperature=0.0, timeout_s=self._timeout_s
+                self._system, user, temperature=0.0, timeout_s=self._timeout_s
             )
         except Exception as exc:  # LLM 适配器应抛 LLMUnavailable，这里兜底
             raise LLMUnavailableError("nl2cypher llm call failed", cause=exc) from exc

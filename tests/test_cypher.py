@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from contexts.medical_qa.domain.graph.cypher import build_query
+from contexts.medical_qa.domain.graph.cypher import build_count, build_query
 from contexts.medical_qa.domain.graph.validator import validate
 from contexts.medical_qa.domain.intent.taxonomy import GRAPH_INTENTS, SPECS, Intent
 from contexts.medical_qa.domain.model import Entity, EntityLabel
@@ -77,3 +77,16 @@ def test_unknown_intent_raises():
 def test_no_fallback_for_plain_intent():
     q = build_query(Intent.DISEASE_SYMPTOM, ENTITY_BY_LABEL[EntityLabel.DISEASE])
     assert q.fallback is None
+
+
+def test_build_count_shares_the_match_clause():
+    # 计数查询必须和列表查询同根：同一段 MATCH，只换 RETURN
+    q = build_count(Intent.SYMPTOM_DISEASE, ENTITY_BY_LABEL[EntityLabel.SYMPTOM])
+    assert q is not None
+    assert "count(DISTINCT x.name)" in q.cypher
+    assert "MATCH (x:Disease)-[:has_symptom]->(s:Symptom {name: $name})" in q.cypher
+    validate(q.cypher)
+
+
+def test_build_count_skips_property_intent():
+    assert build_count(Intent.DISEASE_DESC, ENTITY_BY_LABEL[EntityLabel.DISEASE]) is None

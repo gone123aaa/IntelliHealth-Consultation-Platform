@@ -76,6 +76,7 @@ def plan_hops(
 
     hops: list[HopSpec] = []
     seen: set[tuple[str, str]] = set()
+    labels: dict[str, EntityLabel] = {}
     for intent in ordered:
         if len(hops) >= max(1, max_hops):
             break
@@ -88,6 +89,12 @@ def plan_hops(
         hop = HopSpec(intent=intent, entity=entity)
         if hop.key in seen:
             continue
+        # 同名不同标签只保留先到的那一跳：`腹痛` 既是症状又是病名，
+        # 否则回答里会先列「腹痛关联的病」再接一段「腹痛的症状」
+        previous = labels.get(entity.name)
+        if previous is not None and previous is not entity.label:
+            continue
+        labels.setdefault(entity.name, entity.label)
         seen.add(hop.key)
         hops.append(hop)
     return tuple(hops)

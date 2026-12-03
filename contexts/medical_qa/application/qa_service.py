@@ -27,7 +27,12 @@ from contexts.medical_qa.domain.errors import DomainError, GraphUnavailableError
 from contexts.medical_qa.domain.graph.cypher import build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer
 from contexts.medical_qa.domain.graph.summarize import summarize_or_truncate
-from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER, disclaimer_for
+from contexts.medical_qa.domain.guardrail.boundary import (
+    CYPHER_INPUT_REPLY,
+    DISCLAIMER,
+    disclaimer_for,
+    looks_like_cypher,
+)
 from contexts.medical_qa.domain.intent.classifier import Classification, IntentClassifier
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import Answer, AnswerStatus, Entity, Question, Route, normalize_text
@@ -209,6 +214,9 @@ class QAService:
             )
 
         turns = tuple(history)
+        # 手写 Cypher 不能当成开放问题：直接说清平台不执行语句，别让它走到检索
+        if looks_like_cypher(text):
+            return Answer(text=CYPHER_INPUT_REPLY, status=AnswerStatus.INSUFFICIENT)
         # 有上文且问题本身读不出对象时，先改写成独立问句：检索用的是问题原文
         resolved = text
         if turns and needs_rewrite(text, turns):

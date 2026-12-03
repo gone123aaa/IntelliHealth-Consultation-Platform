@@ -148,6 +148,16 @@ def test_template_path_has_no_cypher():
     assert result.cypher is None
 
 
+def test_generated_truncation_reports_real_total():
+    # 生成结果打满上限时，抬 LIMIT 重跑一次数总数：不能把「只列了 30 条」说成「只有 30 条」
+    rows = GraphResult(rows=tuple({"name": f"疾病{i}"} for i in range(30)), columns=HEAD)
+    probe = GraphResult(rows=tuple({"name": f"疾病{i}"} for i in range(1001)), columns=HEAD)
+    result = make_recall(ScriptedGraph([rows, probe]), StubPlanner(GOOD_QUERY), gate_mode=0).recall(ctx())
+    assert result.status is AnswerStatus.OK
+    assert "共 1001 种" in result.text
+    assert "共 1001 种" in result.evidence[0].detail
+
+
 def test_natural_reports_graph_failure_as_exception():
     recall = make_recall(ScriptedGraph([GraphUnavailableError("refused")]), StubPlanner(GOOD_QUERY))
     with pytest.raises(GraphUnavailableError):

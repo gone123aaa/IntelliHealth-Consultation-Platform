@@ -6,8 +6,8 @@
 
 主要定义：
 - 常量：EAT_FALLBACK_RELATION。
-- 函数：build_query（对外入口）、build_cypher / _relation_cypher / _property_cypher /
-  _relation_query / _property_query。
+- 函数：build_query（对外入口）、build_count（截断时取真实总数）、build_cypher /
+  _relation_match / _relation_cypher / _property_cypher / _relation_query / _property_query。
 
 固定问答优先走模板，保证可预测、可测试；开放式/复杂问题才走 NL2Cypher（见 nl2cypher.py）。
 """
@@ -43,6 +43,31 @@ def build_cypher(spec: IntentSpec, entity: Entity, limit: int = 20) -> str:
     raise ValueError(f"intent {spec.intent} has no graph query")
 
 
+def _relation_match(spec: IntentSpec) -> tuple[str, str]:
+    """生成关系查询的 MATCH 子句与目标名表达式。
+
+    Args:
+        spec: 关系型意图元数据。
+
+    Returns:
+        (MATCH 子句, 形如 `x.name` 的目标名表达式)。
+    """
+    assert spec.subject is not None and spec.obj is not None
+    rels = "|".join(spec.relations)
+    if spec.reverse:
+        # 反向：从目标节点指回主体，例如 症状 ← 疾病
+        return (
+            f"MATCH (x:{spec.obj.value})-[:{rels}]->"
+            f"(s:{spec.subject.value} {{name: $name}})",
+            "x.name",
+        )
+    return (
+        f"MATCH (d:{spec.subject.value} {{name: $name}})-[:{rels}]->"
+        f"(x:{spec.obj.value})",
+        "x.name",
+    )
+
+
 def _relation_cypher(spec: IntentSpec, entity: Entity, limit: int) -> str:
     """生成关系查询（支持反向）。
 
@@ -54,22 +79,31 @@ def _relation_cypher(spec: IntentSpec, entity: Entity, limit: int) -> str:
     Returns:
         关系查询 Cypher。
     """
-    assert spec.subject is not None and spec.obj is not None
-    rels = "|".join(spec.relations)
-    if spec.reverse:
-        # 反向：从目标节点指回主体，例如 症状 ← 疾病
-        cypher = (
-            f"MATCH (x:{spec.obj.value})-[:{rels}]->"
-            f"(s:{spec.subject.value} {{name: $name}})\n"
-            f"RETURN DISTINCT x.name AS name"
-        )
-    else:
-        cypher = (
-            f"MATCH (d:{spec.subject.value} {{name: $name}})-[:{rels}]->"
-            f"(x:{spec.obj.value})\n"
-            f"RETURN DISTINCT x.name AS name"
-        )
-    return prepare(cypher, limit=limit)
+    match, name = _relation_match(spec)
+    return prepare(f"{match}\nRETURN DISTINCT {name} AS name", limit=limit)
+
+
+def build_count(intent: Intent, entity: Entity) -> GraphQuery | None:
+    """构造「这套关系一共有多少条」的计数查询。
+
+    截断探测用：列表只取了前 N 条时，回答里要能写出真实总数。
+
+    Args:
+        intent: 问答意图。
+        entity: 查询主体实体。
+
+    Returns:
+        计数查询；意图不是关系型时返回 None。
+    """
+    spec = SPECS.get(intent)
+    if spec is None or spec.kind != "relation":
+        return None
+    match, name = _relation_match(spec)
+    return GraphQuery(
+        cypher=prepare(f"{match}\nRETURN count(DISTINCT {name}) AS total", limit=1),
+        params={"name": entity.name, "limit": 1},
+        intent=intent.value,
+    )
 
 
 def _property_cypher(spec: IntentSpec, entity: Entity, limit: int) -> str:

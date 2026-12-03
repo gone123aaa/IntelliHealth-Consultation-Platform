@@ -24,6 +24,13 @@ def make_service(graph=None) -> QAService:
     )
 
 
+def test_handwritten_cypher_gets_dedicated_hint():
+    # 用户把 Cypher 直接打进输入框：不能说「没找到」，要说明平台不执行手写语句
+    answer = make_service().answer("MATCH (d)-[:has_symptom]->(s) RETURN d.name")
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert "不执行手写 Cypher" in answer.text
+
+
 def test_graph_qa_end_to_end():
     answer = make_service().answer("高血压有什么症状")
     assert answer.status is AnswerStatus.OK
