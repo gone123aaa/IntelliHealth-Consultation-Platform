@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "note": "AUTO_STRATEGY v0/v1 对比用题单。changed=true 表示该句在 v1 下路由会变（needs_document + 图谱意图 → hybrid），是唯一需要人工判断的类别；changed=false 为对照组。v2 起：兜底不再拿实体简介敷衍（见 07 §12.9），d03/d05/d09 与 x05/x06 已由「图谱意图」改为「开放式」，因此不再属于 v0/v1 差异面。",
+  "items": [
+    { "id": "d01", "group": "副作用", "changed": true, "question": "高血压吃什么药有副作用吗" },
+    { "id": "d02", "group": "副作用", "changed": true, "question": "糖尿病用药有什么不良反应" },
+    { "id": "d03", "group": "效果", "changed": false, "question": "二甲双胍治疗糖尿病的效果怎么样" },
+    { "id": "d04", "group": "效果", "changed": true, "question": "高血压吃什么药效果最好" },
+    { "id": "d05", "group": "区别", "changed": false, "question": "高血压和低血压有什么区别" },
+    { "id": "d06", "group": "为什么", "changed": true, "question": "糖尿病患者为什么容易口渴" },
+    { "id": "d07", "group": "建议", "changed": true, "question": "高血压怎么预防，有什么建议" },
+    { "id": "d08", "group": "注意", "changed": true, "question": "糖尿病饮食要注意什么" },
+    { "id": "d09", "group": "机制", "changed": false, "question": "感冒的发病机制研究进展" },
+    { "id": "d10", "group": "指南", "changed": true, "question": "高血压用药指南有哪些推荐" },
+
+    { "id": "x01", "group": "对照-多跳", "changed": false, "question": "高血压吃什么药，哪个厂家生产" },
+    { "id": "x02", "group": "对照-多跳", "changed": false, "question": "糖尿病患者会有什么并发症，吃什么药" },
+    { "id": "x03", "group": "对照-图谱", "changed": false, "question": "高血压有什么症状" },
+    { "id": "x04", "group": "对照-图谱", "changed": false, "question": "糖尿病不能吃什么" },
+    { "id": "x05", "group": "对照-已修复", "changed": false, "question": "熬夜对血压有影响吗" },
+    { "id": "x06", "group": "对照-已修复", "changed": false, "question": "高血压患者适合什么运动" }
+  ]
+}

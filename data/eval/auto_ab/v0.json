@@ -1,0 +1,342 @@
+[
+  {
+    "id": "d01",
+    "group": "副作用",
+    "changed": true,
+    "question": "高血压吃什么药有副作用吗",
+    "route": "agent",
+    "intent": "DISEASE_DRUG",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 4959,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "图谱中高血压常见用药参考包括盐酸贝那普利片、苯磺酸氨氯地平胶囊、赖诺普利片、替米沙坦片、缬沙坦胶囊、厄贝沙坦片、马来酸氨氯地平片、盐酸乐卡地平片、卡维地洛片、马来酸依那普利片、硝苯地平缓释片Ⅰ等19项，具体用药请遵医嘱。文献指出高血压是最常见的慢性非传染性疾病，也是心脑血管疾病的重要危险因素[1]；2015年我国高血压患病率达29.7%[1]。关于“是否有副作用”，现有图谱事实和文献摘录均未列出上述药物的具体不良反应，因此不能据此判断某种药是否有副作用或副作用大小。是否用药、选哪种药及如何监测，应由医生结合个体情况决定。\n\n（回答中有部分内容未能在现有资料中直接核实，请谨慎参考。）",
+    "error": null
+  },
+  {
+    "id": "d02",
+    "group": "副作用",
+    "changed": true,
+    "question": "糖尿病用药有什么不良反应",
+    "route": "agent",
+    "intent": "DISEASE_DRUG",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 6264,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "图谱列出的糖尿病常见用药参考包括伏格列波糖片、盐酸二甲双胍片及缓释片、米格列醇片、消渴灵片、玉泉颗粒等，具体用药需遵医嘱。文献提示不同类别药物不良反应各异：SGLT-2抑制剂的核心潜在不良反应包括生殖道感染、酮症酸中毒和下肢截肢事件，反复霉菌性阴道炎或龟头炎者应更着重考虑生殖道感染[2]；非奈利酮的主要不良反应为高钾血症，起始前需检测血钾和估算肾小球滤过率，血钾>5.0 mmol/L不建议启动，起始或调量后约4周复查[1]。磺脲类中优降糖易出现低血糖，尤其是迟发性低血糖[6]。对近期进食不足、严重腹泻呕吐但血糖不高的患者，还应警惕血糖正常的酮症酸中毒[3]。",
+    "error": null
+  },
+  {
+    "id": "d03",
+    "group": "效果",
+    "changed": true,
+    "question": "二甲双胍治疗糖尿病的效果怎么样",
+    "route": "agent",
+    "intent": "DISEASE_DESC",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 5217,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "糖尿病是常见的内分泌代谢性疾病，主要因胰岛素分泌不足及胰高血糖素不适当地分泌过多引起，常见烦渴、多饮、多尿、多食、乏力、消瘦，并可伴发高血压、冠心病、高脂血症等。中医认为其与肝失疏泄、精微物质输布紊乱有关，治疗以疏肝调气为主，同时强调饮食控制、运动、情志调摄和适当中药配合。文献[1]指出，需在生活方式干预基础上根据代谢损伤严重程度联合药物治疗，目标HbA1c应<7%；单用二甲双胍时剂量滴定至2 g/d，适用于HbA1c<8.5%者，HbA1c≥8.5%时可与基础胰岛素0.25~0.5 U·kg-1·d-1联合，若出现酮症、酮症酸中毒或高渗状态则先静脉注射胰岛素。现有资料未提供二甲双胍具体降糖幅度或长期结局数据。",
+    "error": null
+  },
+  {
+    "id": "d04",
+    "group": "效果",
+    "changed": true,
+    "question": "高血压吃什么药效果最好",
+    "route": "agent",
+    "intent": "DISEASE_DRUG",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 4515,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "高血压用药不存在对所有人都“效果最好”的一种，需由医生结合血压水平、合并症等个体化选择并遵医嘱。图谱列出的常见用药参考包括盐酸贝那普利片、苯磺酸氨氯地平胶囊、赖诺普利片、替米沙坦片、缬沙坦胶囊、厄贝沙坦片、马来酸氨氯地平片、盐酸乐卡地平片、卡维地洛片、硝苯地平缓释片Ⅰ等19项。文献[1]指出，高血压是最常见的慢性非传染性疾病，是心脑血管疾病的重要危险因素，2015年患病率达29.7%，肥胖、高盐饮食及饮酒等是危险因素。部分患者伴同型半胱氨酸升高（>10 μmol/L）称为H型高血压，我国占比高达75%，并发心血管事件风险更高[2]。因此不宜自行判断哪种药“最好”，应在医生指导下选择。\n\n（回答中有部分内容未能在现有资料中直接核实，请谨慎参考。）",
+    "error": null
+  },
+  {
+    "id": "d05",
+    "group": "区别",
+    "changed": true,
+    "question": "高血压和低血压有什么区别",
+    "route": "agent",
+    "intent": "DISEASE_DESC",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 3288,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "现有资料仅涉及高血压，未提供低血压的定义或判断标准，因此无法依据这些资料比较两者的具体区别。高血压是以体循环动脉压增高为主要表现的临床综合征，是最常见的心血管疾病，也是多种心血管疾病的重要危险因素，长期可影响心、脑、肾等重要器官功能。我国采用收缩压≥140毫米汞柱和（或）舒张压≥90毫米汞柱作为高血压诊断标准，并可进一步分级和进行危险分层。文献显示，高血压是最常见的慢性非传染性疾病，2015年我国患病率达29.7%，肥胖、高盐饮食及饮酒等是常见危险因素[1]。低血压方面，现有资料未提及，不能据此作出判断。\n\n（回答中有部分内容未能在现有资料中直接核实，请谨慎参考。）",
+    "error": null
+  },
+  {
+    "id": "d06",
+    "group": "为什么",
+    "changed": true,
+    "question": "糖尿病患者为什么容易口渴",
+    "route": "agent",
+    "intent": "DISEASE_CAUSE",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 4613,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "现有资料未直接解释糖尿病患者口渴的具体机制。图谱事实显示，糖尿病存在明显遗传异质性、家族发病倾向，Ⅰ型糖尿病与免疫异常及某些病毒感染后自身免疫反应有关，Ⅱ型糖尿病主要环境因素为进食过多、体力活动减少导致的肥胖。文献[5]提到血糖持续明显升高时需警惕酮症酸中毒或高渗高血糖状态等急性并发症，[1][6]提到糖尿病可伴糖代谢、脂代谢紊乱及大血管病变。但上述材料均未对口渴的发生环节作具体说明，因此不能依据现有资料推断其确切原因。\n\n（回答中有部分内容未能在现有资料中直接核实，请谨慎参考。）",
+    "error": null
+  },
+  {
+    "id": "d07",
+    "group": "建议",
+    "changed": true,
+    "question": "高血压怎么预防，有什么建议",
+    "route": "agent",
+    "intent": "DISEASE_PREVENT",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 4355,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "高血压的日常预防以合理膳食为核心：控制总能量摄入，提倡复合糖类，限制脂肪并选用植物油，可适量多吃海鱼；同时少吃盐浸食物和酱菜，避免饮酒、浓咖啡及强刺激性香辛料。文献指出，高血压是最常见的慢性非传染性疾病，是心脑血管疾病的重要危险因素，肥胖、高盐饮食及饮酒均为其危险因素[3]。对儿童和青少年，应早期筛查肥胖及高血压等心血管代谢风险因素[1-2]。DASH饮食对普通人群睡眠质量有保护效应，果蔬富含多种维生素和植物化学物[5]。以上为日常健康管理建议，不能替代诊断和治疗。",
+    "error": null
+  },
+  {
+    "id": "d08",
+    "group": "注意",
+    "changed": true,
+    "question": "糖尿病饮食要注意什么",
+    "route": "agent",
+    "intent": "DISEASE_DO_EAT",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 5370,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "糖尿病患者适合食用青椒、茄子、芹菜、西葫芦。饮食治疗是糖尿病的基本方法，能量供给是饮食治疗的重要基础[1]。实际能量安排需结合体重及其他情况适当调整[2]。碳水化合物现多认为占总热量50%~60%为宜[2]。不同种类碳水化合物食物可引起不同餐后血糖反应，可借助血糖指数选择富含淀粉的食物[2]。",
+    "error": null
+  },
+  {
+    "id": "d09",
+    "group": "机制",
+    "changed": true,
+    "question": "感冒的发病机制研究进展",
+    "route": "agent",
+    "intent": "DISEASE_DESC",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 7255,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "图谱事实显示，感冒总体上分为普通感冒和流行性感冒。普通感冒在祖国医学中称“伤风”，由多种病毒引起，其中30%—50%由某种血清型的鼻病毒引起，虽多发于初冬，但春夏也可发生，不同季节感冒的致病病毒并不完全一样。流行性感冒是由流感病毒引起的急性呼吸道传染病，病毒存在于病人呼吸道中，咳嗽、打喷嚏时经飞沫传染，因病毒容易变异，患过流感者下次遇流行仍会感染，故易引起暴发性流行，冬春季较多，每次可能有20%—40%的人被传染。所提供文献摘录均未涉及感冒发病机制：[1]为小胶质细胞基础研究，[3]讨论糖尿病高血压与尿多巴胺，[4]为2型糖尿病治疗指南，[5]为脑卒中康复神经调控，[6]仅见作者研究方向为呼吸系统疾病机制，故无法据此补充机制层面的细节。",
+    "error": null
+  },
+  {
+    "id": "d10",
+    "group": "指南",
+    "changed": true,
+    "question": "高血压用药指南有哪些推荐",
+    "route": "agent",
+    "intent": "DISEASE_DRUG",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 5225,
+    "evidence": [
+      "graph",
+      "document",
+      "document",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "就现有资料，图谱列出的是高血压常见用药参考，包括盐酸贝那普利片、苯磺酸氨氯地平胶囊、赖诺普利片、替米沙坦片、缬沙坦胶囊、厄贝沙坦片、卡维地洛片、硝苯地平缓释片Ⅰ等19项，具体用药需遵医嘱。文献补充显示，H型高血压指伴同型半胱氨酸升高（>10 μmol/L），我国此类患者占高血压患者比例高达75%，并发心血管事件风险较单纯高血压更高[4]。对合并心肾获益需求者，SGLT-2抑制剂在降低心力衰竭住院和延缓肾病进展方面证据较确切[5]。使用非奈利酮前需检测血钾和估算肾小球滤过率，血钾>5.0 mmol/L不建议启动，起始或调量后约4周复查[3]。以上为健康管理参考，不替代个体化诊疗。",
+    "error": null
+  },
+  {
+    "id": "x01",
+    "group": "对照-多跳",
+    "changed": false,
+    "question": "高血压吃什么药，哪个厂家生产",
+    "route": "agent",
+    "intent": "DISEASE_DRUG",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 4303,
+    "evidence": [
+      "graph",
+      "graph",
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "高血压常见用药参考包括盐酸贝那普利片、苯磺酸氨氯地平胶囊、赖诺普利片、替米沙坦片、缬沙坦胶囊、厄贝沙坦片、马来酸氨氯地平片、盐酸乐卡地平片、卡维地洛片、马来酸依那普利片、硝苯地平缓释片Ⅰ等19项，具体用药请遵医嘱。其中盐酸贝那普利片的生产厂商包括新亚闵行、新亚富舒；苯磺酸氨氯地平胶囊的生产厂商包括丽珠制药、丽珠优可。文献显示，高血压是最常见的慢性非传染性疾病，是心脑血管疾病的重要危险因素[1]；2015年我国高血压患病率达29.7%，肥胖、高盐饮食及饮酒等是相关危险因素[1]。我国H型高血压患者占高血压患者的比例高达75%，并发心血管事件发生率较单纯高血压患者高出5倍以上[2]。日常应重视血压管理和生活方式干预，用药选择需由医生评估。",
+    "error": null
+  },
+  {
+    "id": "x02",
+    "group": "对照-多跳",
+    "changed": false,
+    "question": "糖尿病患者会有什么并发症，吃什么药",
+    "route": "agent",
+    "intent": "DISEASE_COMPLICATION",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 5635,
+    "evidence": [
+      "graph",
+      "graph",
+      "document",
+      "document",
+      "document"
+    ],
+    "notes": [],
+    "answer": "糖尿病可能伴随高血压、糖尿病性神经病、糖尿病乳酸性酸中毒、糖尿病酮症酸中毒和尿毒症；常见用药参考有伏格列波糖片、十八味诃子利尿胶囊、抗饥消渴片、消渴灵片、消渴平片、玉泉颗粒、盐酸二甲双胍缓释片、降糖宁胶囊、天麦消渴片、盐酸二甲双胍片、渴乐宁胶囊、米格列醇片，具体用药须遵医嘱。文献提示，近期进食不足、严重腹泻呕吐但血糖不太高者也要警惕血糖正常的酮症酸中毒，急性并发症延误可致严重后果[1]；心肾并发症是2型糖尿病核心负担，视网膜病变、周围神经病变也影响生活质量[1]。强化降糖可减少微血管和神经并发症风险，但需结合病程、低血糖风险等个体化[2]。",
+    "error": null
+  },
+  {
+    "id": "x03",
+    "group": "对照-图谱",
+    "changed": false,
+    "question": "高血压有什么症状",
+    "route": "graph",
+    "intent": "DISEASE_SYMPTOM",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 25,
+    "evidence": [
+      "graph"
+    ],
+    "notes": [],
+    "answer": "高血压的常见症状包括：乏力、重压感、紧箍感...、心脏主动脉瓣返流、神经性呕吐、头晕、眼花、头晕目眩、血压高、颈部搏动。",
+    "error": null
+  },
+  {
+    "id": "x04",
+    "group": "对照-图谱",
+    "changed": false,
+    "question": "糖尿病不能吃什么",
+    "route": "graph",
+    "intent": "DISEASE_NO_EAT",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 11,
+    "evidence": [
+      "graph"
+    ],
+    "notes": [],
+    "answer": "糖尿病患者建议避免或少吃：蜂蜜、冰糖、麦芽糖、糖桂花。",
+    "error": null
+  },
+  {
+    "id": "x05",
+    "group": "对照-误判",
+    "changed": false,
+    "question": "熬夜对血压有影响吗",
+    "route": "graph",
+    "intent": "CHECK_DISEASE",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 8,
+    "evidence": [
+      "graph"
+    ],
+    "notes": [],
+    "answer": "「血压」常与以下健康问题相关：高血压危象、高血压、高血压脑出血、低血压、老年人高血压危象、起搏器综合征。",
+    "error": null
+  },
+  {
+    "id": "x06",
+    "group": "对照-误判",
+    "changed": false,
+    "question": "高血压患者适合什么运动",
+    "route": "graph",
+    "intent": "DISEASE_DESC",
+    "status": "ok",
+    "degraded": false,
+    "cached": false,
+    "elapsed_ms": 22,
+    "evidence": [
+      "graph"
+    ],
+    "notes": [],
+    "answer": "高血压：高血压是以体循环动脉压增高为主要表现的临床综合征，是最常见的心血管疾病，长期高血压，还是多种心血管疾病的重要危险因素，并影响重要器官如心，脑，肾的功能，最终导致这些器官的功能衰竭，可分为原发性及继发性两大类，在大多数患者中，高血压的病因不明，称之为原发性高血压，占总高血压患者95%以上，在不足5%的患者中，血压升高是某些疾病的一种临床表现，本身有明确而独立的疾病，称为继发性高血压。目前我国采用国际上统一的诊断标准，即收缩压大于或等于140毫米汞柱和(或)舒张压大于或等于九十毫米汞柱，即诊断为高血压。收缩压≥140mmHg和舒张压<90mmHg，单列为单纯性收缩期高血压。可进一步分为高血压，1，2，3级，结合患者总的心血管疾病危险因素及合并的靶器官损害，分为低危，中危，高危。",
+    "error": null
+  }
+]

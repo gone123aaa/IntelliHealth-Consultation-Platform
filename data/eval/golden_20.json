@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "note": "四模式评测黄金集。expect 为该题期望出现的证据类型（graph / document 的子集），命中判定为「期望集合与实测证据类型有交集」。题目本身仍需用真实数据复核可答性。",
+  "items": [
+    { "id": "g01", "category": "关系", "question": "高血压有什么症状", "expect": ["graph"] },
+    { "id": "g02", "category": "关系", "question": "糖尿病不能吃什么", "expect": ["graph"] },
+    { "id": "g03", "category": "关系", "question": "感冒可以吃哪些水果", "expect": ["graph"] },
+    { "id": "g04", "category": "关系", "question": "高血压需要做哪些检查", "expect": ["graph"] },
+    { "id": "g05", "category": "关系", "question": "头痛可能是哪些疾病", "expect": ["graph"] },
+    { "id": "g06", "category": "关系", "question": "高血压吃什么药", "expect": ["graph"] },
+    { "id": "g07", "category": "属性", "question": "糖尿病的病因是什么", "expect": ["graph"] },
+    { "id": "g08", "category": "属性", "question": "高血压怎么预防", "expect": ["graph"] },
+    { "id": "g09", "category": "属性", "question": "感冒的治疗周期一般多久", "expect": ["graph"] },
+    { "id": "g10", "category": "多跳", "question": "高血压吃什么药，哪个厂家生产", "expect": ["graph"] },
+    { "id": "g11", "category": "多跳", "question": "高血压会有什么并发症", "expect": ["graph"] },
+    { "id": "g12", "category": "开放式", "question": "熬夜对血压有影响吗", "expect": ["document"] },
+    { "id": "g13", "category": "开放式", "question": "高血压患者能喝咖啡吗", "expect": ["document"] },
+    { "id": "g14", "category": "开放式", "question": "高盐饮食有什么危害", "expect": ["document"] },
+    { "id": "g15", "category": "开放式", "question": "肥胖会导致高血压吗", "expect": ["document"] },
+    { "id": "g16", "category": "开放式", "question": "戒烟对血压有帮助吗", "expect": ["document"] },
+    { "id": "g17", "category": "开放式", "question": "高血压患者适合什么运动", "expect": ["document"] },
+    { "id": "g18", "category": "开放式", "question": "高血压会遗传吗", "expect": ["document"] },
+    { "id": "g19", "category": "开放式", "question": "糖尿病患者平时饮食要注意什么", "expect": ["document"] },
+    { "id": "g20", "category": "开放式", "question": "睡眠不足会影响血糖吗", "expect": ["document"] }
+  ]
+}
