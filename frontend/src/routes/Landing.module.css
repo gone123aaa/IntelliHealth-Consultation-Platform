@@ -108,8 +108,11 @@
   line-height: 1.24;
   letter-spacing: 0.005em;
   text-wrap: balance;
-  /* 画面变亮之后给字一点底气；几乎看不出来的柔影，只负责把边缘托住 */
-  text-shadow: 0 2px 28px rgba(9, 24, 20, 0.45);
+  /* 茶园这张比书架亮得多：一层贴边的硬影定住字形边缘，一层大范围柔影把字从田垄里托起来。
+     两层都极淡，近看只是笔画边缘干净，远看是字"浮"在画面上。 */
+  text-shadow:
+    0 1px 2px rgba(9, 24, 20, 0.34),
+    0 4px 34px rgba(9, 24, 20, 0.55);
   opacity: 0;
   animation: rise 900ms var(--ease-out) 100ms forwards;
 }
