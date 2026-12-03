@@ -15,13 +15,20 @@
 
 .headerLeft {
   display: flex;
-  align-items: baseline;
-  gap: var(--sp-4);
+  flex-direction: column;
+  gap: var(--sp-2);
 }
 
 .title {
-  font-size: var(--fs-24);
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.subtitle {
+  color: var(--ink-soft);
+  font-size: var(--fs-13, 13px);
 }
 
 .role {
@@ -55,14 +62,12 @@
   font-size: var(--fs-12);
 }
 
-/* 重建信息：三行标签 + 值，比三列横排更耐窄 */
+/* 重建信息：三行标签 + 值，用细线分而不是套一个色块 */
 .facts {
   display: grid;
-  gap: 6px;
+  gap: 0;
   margin-bottom: var(--sp-4);
-  padding: var(--sp-3) var(--sp-4);
-  border-radius: var(--radius-md);
-  background: var(--mint);
+  border-top: 1px solid var(--rule);
 }
 
 .facts div {
@@ -70,6 +75,8 @@
   grid-template-columns: 72px 1fr;
   gap: var(--sp-3);
   align-items: baseline;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rule);
 }
 
 .facts dt {
@@ -151,9 +158,22 @@
   background: var(--mint);
 }
 
+/* 状态用一个小圆点 + 文字：扫一列就能看出哪几行有问题 */
 .recordStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--fs-12);
   color: var(--mist);
+}
+
+.recordStatus::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
 .record[data-status='insufficient'] .recordStatus {
@@ -165,7 +185,8 @@
 }
 
 .recordQ {
-  font-size: var(--fs-14);
+  color: var(--pine);
+  font-size: var(--fs-15);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -255,6 +276,23 @@
   cursor: default;
 }
 
+/* 不可恢复的操作单独一个颜色，别和「刷新」长一样 */
+.danger {
+  padding: 6px 14px;
+  border: 1px solid rgba(180, 83, 63, 0.35);
+  border-radius: var(--radius-pill);
+  color: var(--cinnabar);
+  font-size: var(--fs-14);
+  transition:
+    border-color var(--dur-feedback) var(--ease-soft),
+    background var(--dur-feedback) var(--ease-soft);
+}
+
+.danger:hover {
+  border-color: var(--cinnabar);
+  background: rgba(180, 83, 63, 0.06);
+}
+
 .primary {
   padding: 8px 18px;
   border-radius: var(--radius-pill);
@@ -313,8 +351,9 @@
 }
 
 .cardHead h2 {
-  font-size: var(--fs-18);
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: var(--fs-22);
+  font-weight: 600;
 }
 
 .summary {

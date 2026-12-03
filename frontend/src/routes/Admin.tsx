@@ -42,6 +42,7 @@ const CONFIG_HINTS: Record<string, string> = {
   hybrid_doc_top_k: '双路模式文献段召回条数',
   retrieval_min_score: '文献相似度阈值（低于它的片段丢弃）',
   graph_topk: '图谱查询返回行数上限',
+  graph_recall_gate: '图谱资格门槛：0 关 / 1 影子（只记录）/ 2 开（拦截）',
   final_topk: '文献检索最终返回条数',
   auto_strategy: 'auto 路由表版本',
   llm_model: '生成所用模型',
@@ -296,12 +297,15 @@ export default function Admin() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div className={styles.headerLeft}>
-          <span className={styles.title}>管理控制台</span>
+          <p className={styles.title}>管理控制台</p>
+          <p className={styles.subtitle}>
+            运维视图：只读健康检查、语料重建、运行配置与问答记录。
+          </p>
+        </div>
+        <div className={styles.headerRight}>
           <span className={styles.role}>
             {session?.username} · {session?.role_label}
           </span>
-        </div>
-        <div className={styles.headerRight}>
           <button type="button" className={styles.ghost} onClick={doLogout}>
             退出登录
           </button>
@@ -454,7 +458,7 @@ export default function Admin() {
               <button type="button" className={styles.ghost} onClick={() => void loadRecords(recordFilter, pathFilter)}>
                 刷新
               </button>
-              <button type="button" className={styles.ghost} onClick={clearRecordList}>
+              <button type="button" className={styles.danger} onClick={clearRecordList}>
                 清空
               </button>
             </span>

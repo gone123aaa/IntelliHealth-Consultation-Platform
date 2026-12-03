@@ -11,16 +11,18 @@
 
 | 用途 | 文件 | 作者 | 来源 | 处理 |
 | --- | --- | --- | --- | --- |
-| 首屏背景视频 | `public/media/hero.mp4` | Mixkit | [mixkit.co](https://mixkit.co/free-stock-video/) 素材 #20824（干茶叶特写） | 原始 1280×720 版本，1.66 MB，静音循环，`preload=metadata` |
-| 首屏 poster | `public/media/hero-poster.webp` | 同上 | 同上（`20824-thumb-720-0.jpg`） | 1280×720 → WebP q72，40 KB |
+| 首屏背景视频 | `public/media/hero.mp4` | Mixkit | [mixkit.co](https://mixkit.co/free-stock-video/) 素材 #18797（书架） | 1280×720 版本，4.37 MB，静音循环，`preload=metadata` |
+| 首屏 poster | `public/media/hero-poster.webp` | 同上 | 同上（`18797-thumb-720-0.jpg`） | 1280×720 → WebP q70，63 KB |
 | 服务磁贴 1 · 咨询辅助 | `public/media/scene-consult.webp` | kaboompics.com | [pexels.com/photo/7195310](https://www.pexels.com/photo/7195310/) | 1400×934，38 KB |
 | 服务磁贴 2 · 知识底座 | `public/media/scene-herbs.webp` | Chinese Medicine Podcast | [pexels.com/photo/12809571](https://www.pexels.com/photo/12809571/) | 1400×933，124 KB |
 | 服务磁贴 3 · 流程支持 | `public/media/scene-tea.webp` | Anna Pou | [pexels.com/photo/8330255](https://www.pexels.com/photo/8330255/) | 1200×1800，182 KB |
 | 登录页左栏画面 | 复用 `scene-herbs.webp` | 同上 | 同上 | 同一文件，`object-position: 62% 46%` 换一个取景位置，避免与首页磁贴"复制粘贴" |
 
-**视频为什么换掉森林**：v3 用森林光斑，压一层接近底色的白纱后只剩"呼吸感"，但画面没有信息，整块首屏看起来像一张有噪点的白纸。v5 把首屏改成**深色分带**（参考 Apple 的分带节奏），视频不再被遮，而是要经得起看——于是换成**干茶叶特写**：纹理细、暗部深、白字压得住，且落在「药材 / 护理」这一族语义里，没有人物与器械，不构成临床暗示。
+**视频为什么换掉森林**：v3 用森林光斑，压一层接近底色的白纱后只剩"呼吸感"，但画面没有信息，整块首屏看起来像一张有噪点的白纸。v5 把首屏改成**深色分带**（参考 Apple 的分带节奏），视频不再被遮，而是要经得起看。
 
-**poster 为什么值得加**：视频 1.66 MB，首帧解码前有一段空窗。poster 是同一帧的 WebP（40 KB），在 `preload=metadata` 时先顶上来，避免"白块闪一下"。
+**为什么最后是书架，不是"翻开的书"**：先试了干茶叶特写（#20824）——质感好，但与下方"药材 / 倒茶"两张静帧语义重复，"草本"在页面上出现了三次。又试了手翻书页（#1724）——书页是白的，白字压上去要么加厚纱幕（回到 v3 的毛病），要么换深色文字；都不对。最后选**书架**（#18797）：暗部多、色温偏暖褐、语义直接是"文献"，白字压得住，也让"依据"这条线第一次有了自己的画面。
+
+**poster 为什么值得加**：视频 4.37 MB，首帧解码前有一段空窗。poster 是同一帧的 WebP（63 KB），在 `preload=metadata` 时先顶上来，避免"白块闪一下"。
 
 **生成方式**：
 
