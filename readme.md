@@ -152,7 +152,7 @@ npm run dev
 ├── frontend/                  React 18 + Vite + TypeScript
 │   ├── src/routes/            Landing / Login / Console / Admin
 │   ├── src/lib/               接口封装、会话、类型、示例问题、历史
-│   ├── public/media/          视频与图片（Pexels，见 ASSETS.md）
+│   ├── public/media/          视频与图片（Mixkit / Pexels，见 ASSETS.md）
 │   └── src/assets/fonts/      Noto Sans SC 分片（OFL）
 ├── tests/                     pytest：单元 + 契约 + 集成
 ├── scripts/                   评测、字体抓取、素材处理、命令行提问
@@ -249,6 +249,7 @@ python -m scripts.eval_modes --modes graph --no-judge --limit 10
 
 ## 素材与许可
 
-- 图片与视频来自 [Pexels](https://www.pexels.com/license/)，可商用、无需署名；逐文件来源见 [`frontend/ASSETS.md`](frontend/ASSETS.md)。
-- 字体为 Noto Sans SC（SIL Open Font License 1.1），按 `unicode-range` 分片。
+- 首屏视频来自 [Mixkit](https://mixkit.co/license/)，服务磁贴静帧来自 [Pexels](https://www.pexels.com/license/)：均可商用、无需署名；
+  逐文件的作者、来源与处理方式见 [`frontend/ASSETS.md`](frontend/ASSETS.md)。
+- 字体为 Noto Sans SC / Noto Serif SC（SIL Open Font License 1.1），按 `unicode-range` 分片。
 - 仓库不含文献 PDF、模型权重与客户提供的需求文档；这些内容需自行准备，不在开源范围内。
