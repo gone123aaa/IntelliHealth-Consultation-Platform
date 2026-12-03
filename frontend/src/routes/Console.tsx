@@ -815,8 +815,10 @@ export default function Console() {
                 {hasNewAnswer && <span className={styles.backDot} aria-hidden="true" />}
               </button>
             )}
-            {modeBar}
-            {composerNode}
+            <div className={styles.composerInner}>
+              {modeBar}
+              {composerNode}
+            </div>
           </footer>
         )}
       </main>
