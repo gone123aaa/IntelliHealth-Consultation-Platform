@@ -3,34 +3,30 @@
 > 本文件记录前端用到的每一样「非代码资产」：来源、许可、获取方式。
 > 规则：**没有记录来源的素材不允许进仓库**。占位素材必须显式标注"占位"。
 
-## 影像（v3，2026-12-03）
+## 影像（v5，2026-12-03）
 
-全部来自 **Pexels**，遵循 [Pexels License](https://www.pexels.com/license/)：可免费用于商业与非商业项目、无需署名、不得转售原素材、不得暗示作者背书。
+静帧来自 **Pexels**，遵循 [Pexels License](https://www.pexels.com/license/)：可免费用于商业与非商业项目、无需署名、不得转售原素材、不得暗示作者背书。
+
+首屏视频来自 **Mixkit**，遵循 [Mixkit Free License](https://mixkit.co/license/)：可免费用于商业与非商业项目、无需署名、不得把素材本身作为素材转售。
 
 | 用途 | 文件 | 作者 | 来源 | 处理 |
 | --- | --- | --- | --- | --- |
-| 首屏背景视频 | `public/media/hero.mp4` | Stefanie Jockschat | [pexels.com/video/19063799](https://www.pexels.com/video/19063799/) | 原始 1920×1080 → 取 960×540 版本，2.9 MB，静音循环，`preload=metadata` |
-| 服务卡 1 · 健康咨询辅助 | `public/media/scene-consult.webp` | kaboompics.com | [pexels.com/photo/7195310](https://www.pexels.com/photo/7195310/) | 1400×934，38 KB |
-| 服务卡 2 · 知识底座与检索 | `public/media/scene-herbs.webp` | Chinese Medicine Podcast | [pexels.com/photo/12809571](https://www.pexels.com/photo/12809571/) | 1400×933，124 KB |
-| 服务卡 3 · 咨询流程支持 | `public/media/scene-tea.webp` | Anna Pou | [pexels.com/photo/8330255](https://www.pexels.com/photo/8330255/) | 1200×1800，182 KB |
-| 登录页左栏画面 | 复用 `scene-herbs.webp` | 同上 | 同上 | 同一文件，`object-position: 62% 46%` 换一个取景位置，避免与首页卡片"复制粘贴" |
+| 首屏背景视频 | `public/media/hero.mp4` | Mixkit | [mixkit.co](https://mixkit.co/free-stock-video/) 素材 #20824（干茶叶特写） | 原始 1280×720 版本，1.66 MB，静音循环，`preload=metadata` |
+| 首屏 poster | `public/media/hero-poster.webp` | 同上 | 同上（`20824-thumb-720-0.jpg`） | 1280×720 → WebP q72，40 KB |
+| 服务磁贴 1 · 咨询辅助 | `public/media/scene-consult.webp` | kaboompics.com | [pexels.com/photo/7195310](https://www.pexels.com/photo/7195310/) | 1400×934，38 KB |
+| 服务磁贴 2 · 知识底座 | `public/media/scene-herbs.webp` | Chinese Medicine Podcast | [pexels.com/photo/12809571](https://www.pexels.com/photo/12809571/) | 1400×933，124 KB |
+| 服务磁贴 3 · 流程支持 | `public/media/scene-tea.webp` | Anna Pou | [pexels.com/photo/8330255](https://www.pexels.com/photo/8330255/) | 1200×1800，182 KB |
+| 登录页左栏画面 | 复用 `scene-herbs.webp` | 同上 | 同上 | 同一文件，`object-position: 62% 46%` 换一个取景位置，避免与首页磁贴"复制粘贴" |
 
-**为什么是这三张**：它们对应咨询的三个时刻——**戴着耳机接咨询**（辅助）、**药材与知识**（底座）、**把茶倒出来**（一次完整交付）。
-都是"有人在做事"的画面，没有医疗器械特写，不会对平台能力造成临床暗示。
+**视频为什么换掉森林**：v3 用森林光斑，压一层接近底色的白纱后只剩"呼吸感"，但画面没有信息，整块首屏看起来像一张有噪点的白纸。v5 把首屏改成**深色分带**（参考 Apple 的分带节奏），视频不再被遮，而是要经得起看——于是换成**干茶叶特写**：纹理细、暗部深、白字压得住，且落在「药材 / 护理」这一族语义里，没有人物与器械，不构成临床暗示。
 
-**登录页为什么用第二张**：试过"倒茶"和"接咨询"两张。倒茶那张冷调偏蓝，和「晨光与呼吸」的暖薄荷打架；
-接咨询那张是典型的客服摆拍，还带明显的外籍面孔，像图库样片。药材那张的琥珀与奶白正好落在调色板里，
-深色纱幕压到 0.9 之后左下角足够暗，白字压得住。
-
-**视频为什么合适**：森林里阳光穿过树叶的散景。用近底色的白纱幕压过之后只剩一层光斑，
-它提供"呼吸感"而不是抢注意力；同时整段没有人物与器械，不会让人误以为这是诊室实录。
+**poster 为什么值得加**：视频 1.66 MB，首帧解码前有一段空窗。poster 是同一帧的 WebP（40 KB），在 `preload=metadata` 时先顶上来，避免"白块闪一下"。
 
 **生成方式**：
 
-- 静帧：`python scripts/prepare_media.py`（需要 Pillow；把 `var/assets-probe/{pexels_id}.jpg` 转 WebP 并压到 ≤300 KB）
-- 视频：`https://videos.pexels.com/video-files/{id}/{id}-sd_960_540_30fps.mp4`。
-  注意 `https://www.pexels.com/download/video/{id}/` 会拿到最高清晰度（约 9 MB），超出预算。
-  部分视频的清晰度文件名不是这个模式（试 head 请求会 404），换 ID 或换清晰度即可。
+- 封面：`python scripts/prepare_media.py`（需要 Pillow；把 `var/assets-probe/{pexels_id}.jpg` 转 WebP 并压到 ≤300 KB）
+- 视频（Mixkit）：`https://assets.mixkit.co/videos/{id}/{id}-720.mp4`；1080 版本可能返回 403，720 稳定。
+- 视频（Pexels 旧路径）：`https://videos.pexels.com/video-files/{id}/{id}-sd_960_540_30fps.mp4`；`/download/video/{id}/` 是最高清晰度（约 9 MB），超预算。
 
 **替换约定**：换成自制或其它来源时，必须更新本表并保留同等信息量（作者/来源/许可/处理方式）。
 

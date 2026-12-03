@@ -5,7 +5,7 @@
 
 Python 3.13 · FastAPI · LangChain · Neo4j · Milvus Lite · BGE-M3 · React 18 · TypeScript
 
-![首页](screenshots/landing-hero-v4.png)
+![首页](screenshots/landing-hero-v5.png)
 
 ## 这是什么
 
