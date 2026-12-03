@@ -39,6 +39,7 @@ from contexts.medical_qa.domain.model import Answer, AnswerStatus, Entity, Quest
 from contexts.medical_qa.domain.ports import CachePort, GraphPort, LLMPort
 from contexts.medical_qa.domain.strategy.mode import Mode, parse_mode
 from contexts.medical_qa.application.context import needs_rewrite, rewrite_question
+from contexts.medical_qa.application.followup import PageRequest, parse_page_request
 from contexts.medical_qa.application.executor.base import ExecContext, Executor
 from contexts.medical_qa.application.executor.registry import build_executors
 from contexts.medical_qa.application.singleflight import SingleFlight
@@ -192,6 +193,7 @@ class QAService:
         text: str,
         mode: str = "auto",
         history: Sequence[tuple[str, str]] = (),
+        previous_cypher: str | None = None,
     ) -> Answer:
         """回答一个用户问题（含模式分发、缓存、单飞与错误脱敏）。
 
@@ -199,6 +201,7 @@ class QAService:
             text: 用户原始问题。
             mode: 执行模式，见 `domain/strategy/mode.py`；缺省 auto 保持既有行为。
             history: 同一线程里之前的对话轮次 `(role, text)`，按时间正序；单轮时为空。
+            previous_cypher: 上一轮实际执行的语句；「再列 30 个」这类追问复用它翻页。
 
         Returns:
             统一的 Answer；内部异常已转换为可展示回答或降级提示。
@@ -217,9 +220,14 @@ class QAService:
         # 手写 Cypher 不能当成开放问题：直接说清平台不执行语句，别让它走到检索
         if looks_like_cypher(text):
             return Answer(text=CYPHER_INPUT_REPLY, status=AnswerStatus.INSUFFICIENT)
+        # 「再列 N 个」是翻页，不是新问题：跳过改写，否则会被改写成另一个问句、
+        # 方向一错整条链都跟着错（2026-12-03 实况）
+        page = None
+        if turns and parsed is Mode.GRAPH:
+            page = parse_page_request(text, previous_cypher)
         # 有上文且问题本身读不出对象时，先改写成独立问句：检索用的是问题原文
         resolved = text
-        if turns and needs_rewrite(text, turns):
+        if page is None and turns and needs_rewrite(text, turns):
             resolved = rewrite_question(self._llm, text, turns)
 
         started = time.perf_counter()
@@ -241,7 +249,9 @@ class QAService:
         def compute() -> Answer:
             """执行真实计算并统一兜底异常。"""
             try:
-                result = self._dispatch(parsed, resolved, turns)
+                result = self._dispatch(
+                    parsed, resolved, turns, page=page, previous_cypher=previous_cypher
+                )
             except DomainError as exc:
                 logger.info("qa domain error: %s: %s", exc.code, exc.detail)
                 result = Answer(
@@ -288,6 +298,9 @@ class QAService:
         mode: Mode,
         text: str,
         history: tuple[tuple[str, str], ...] = (),
+        *,
+        page: PageRequest | None = None,
+        previous_cypher: str | None = None,
     ) -> Answer:
         """按模式分发到对应执行器。
 
@@ -298,6 +311,8 @@ class QAService:
             mode: 已解析的模式。
             text: 用户问题（有上文时是改写后的版本）。
             history: 之前的对话轮次；auto 的旧流水线不使用它。
+            page: 翻页请求；graph 模式下由执行器复用上一轮语句。
+            previous_cypher: 上一轮语句，翻页时使用。
 
         Returns:
             执行器产出的 Answer；auto 直接走既有主流程，保证行为不变。
@@ -324,7 +339,15 @@ class QAService:
                 status=AnswerStatus.ERROR,
                 route=Route.FALLBACK,
             )
-        return executor.run(ExecContext(text=text, mode=mode, history=history))
+        return executor.run(
+            ExecContext(
+                text=text,
+                mode=mode,
+                history=history,
+                page=page,
+                previous_cypher=previous_cypher,
+            )
+        )
 
     def clear_cache(self) -> None:
         """清空回答缓存。

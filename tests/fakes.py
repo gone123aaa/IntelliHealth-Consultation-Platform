@@ -19,11 +19,19 @@ class FakeQA:
         self.questions: list[str] = []
         self.modes: list[str] = []
         self.histories: list[list[tuple[str, str]]] = []
+        self.previous_cyphers: list[str | None] = []
 
-    def answer(self, question: str, mode: str = "auto", history: tuple = ()) -> Answer:
+    def answer(
+        self,
+        question: str,
+        mode: str = "auto",
+        history: tuple = (),
+        previous_cypher: str | None = None,
+    ) -> Answer:
         self.questions.append(question)
         self.modes.append(mode)
         self.histories.append(list(history))
+        self.previous_cyphers.append(previous_cypher)
         if self.raises:
             raise self.raises
         # 与真实用例一致：未显式指定 mode 的回答会被打上本次请求的模式

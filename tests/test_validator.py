@@ -3,7 +3,13 @@ from __future__ import annotations
 import pytest
 
 from contexts.medical_qa.domain.errors import InvalidQueryError, UnsafeQueryError
-from contexts.medical_qa.domain.graph.validator import apply_limit, prepare, validate
+from contexts.medical_qa.domain.graph.validator import (
+    apply_limit,
+    effective_skip,
+    page,
+    prepare,
+    validate,
+)
 
 SAFE = [
     "MATCH (d:Disease {name: $name}) RETURN d.name AS name",
@@ -79,3 +85,22 @@ def test_prepare_combines_validation_and_limit():
     with pytest.raises(UnsafeQueryError):
         prepare("MATCH (n) DELETE n RETURN n")
     assert "LIMIT 20" in prepare("MATCH (n) RETURN n")
+
+
+BASE = "MATCH (d:Disease)-[:has_symptom]->(x:Symptom) RETURN DISTINCT x.name AS name LIMIT 30"
+
+
+def test_page_orders_then_skips_then_limits():
+    out = page(BASE, 30, 30)
+    assert out.index("ORDER BY name") < out.index("SKIP 30") < out.index("LIMIT 30")
+    # 旧 LIMIT 必须被剥掉，否则会出现两个 LIMIT
+    assert out.count("LIMIT") == 1
+
+
+def test_page_strips_previous_skip():
+    once = page(BASE, 30, 30)
+    twice = page(once, 60, 30)
+    assert twice.count("LIMIT") == 1
+    assert twice.count("ORDER BY name") == 1
+    assert "SKIP 60" in twice
+    assert effective_skip(twice) == 60

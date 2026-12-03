@@ -13,6 +13,7 @@ import pytest
 
 from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.executor.graph_executor import GraphExecutor, GraphSegment
+from contexts.medical_qa.application.followup import PageRequest
 from contexts.medical_qa.application.graph_recall import GraphRecall, RecallResult
 from contexts.medical_qa.domain.errors import GraphUnavailableError, InvalidQueryError
 from contexts.medical_qa.domain.intent.classifier import Classification
@@ -146,6 +147,67 @@ def test_template_path_has_no_cypher():
     result = make_recall(ScriptedGraph([HIT])).recall(ctx())
     assert result.path == "template"
     assert result.cypher is None
+
+
+def test_page_saved_reports_span_and_total():
+    # 「再列 30 个」：复用上一轮语句，只换 SKIP/LIMIT，回答带区间与总数
+    prior = (
+        "MATCH (d:Disease)-[:has_symptom]->(s:Symptom) WHERE s.name = $name "
+        "RETURN DISTINCT d.name AS name LIMIT 30"
+    )
+    rows = GraphResult(rows=tuple({"name": f"病{i}"} for i in range(30)), columns=HEAD)
+    probe = GraphResult(rows=tuple({"name": f"病{i}"} for i in range(1001)), columns=HEAD)
+    graph = ScriptedGraph([rows, probe])
+    recall = make_recall(graph, gate_mode=0)
+
+    result = recall.page_saved(
+        prior,
+        PageRequest(offset=30, limit=30),
+        history=(("user", "哪些病的症状是腹痛"), ("assistant", "出现「腹痛」时……")),
+    )
+
+    assert result is not None
+    assert result.path == "page"
+    assert "第 31–60 条" in result.text
+    assert "共 1001 种" in result.text
+    assert "还有 941 条" in result.text
+    # 复用语句必须重新排序并带上 SKIP，否则「第 31–60 条」对不上
+    paged = graph.queries[0].cypher
+    assert "ORDER BY name" in paged and "SKIP 30" in paged
+    assert graph.queries[0].params["name"] == "高血压"
+
+
+def test_page_saved_without_name_param_needs_no_params():
+    # 语句里没有 $name 时不需要恢复实体，照常翻页
+    graph = ScriptedGraph([HIT, HIT])
+    recall = make_recall(graph, gate_mode=0)
+    result = recall.page_saved(
+        "MATCH (d:Disease) RETURN d.name AS name LIMIT 30",
+        PageRequest(30, 30),
+        history=(),
+    )
+    assert result is not None
+    assert graph.queries[0].params == {}
+
+
+def test_page_saved_recovers_entity_from_older_turn():
+    # 翻到第三页时上一句是「再列 30 个」（没有实体），要往回找到最初那句
+    prior = (
+        "MATCH (d:Disease)-[:has_symptom]->(s:Symptom) WHERE s.name = $name "
+        "RETURN DISTINCT d.name AS name ORDER BY name SKIP 30 LIMIT 30"
+    )
+    graph = ScriptedGraph([HIT, HIT])
+    recall = make_recall(graph, gate_mode=0)
+    history = (
+        ("user", "哪些病的症状是腹痛"),
+        ("assistant", "出现「腹痛」时……"),
+        ("user", "再列出30种"),
+        ("assistant", "……（第 31–60 条）"),
+    )
+    result = recall.page_saved(prior, PageRequest(60, 30), history=history)
+    assert result is not None
+    assert graph.queries[0].params["name"] == "高血压"
+    assert "第 61–61 条" in result.text
 
 
 def test_generated_truncation_reports_real_total():

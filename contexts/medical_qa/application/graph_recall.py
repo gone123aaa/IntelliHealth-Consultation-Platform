@@ -30,6 +30,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, Sequence
 
+from contexts.medical_qa.application.followup import MAX_PAGE, PageRequest
 from contexts.medical_qa.domain.errors import (
     DomainError,
     GraphUnavailableError,
@@ -47,7 +48,7 @@ from contexts.medical_qa.domain.graph.gate import (
 )
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
 from contexts.medical_qa.domain.graph.verification import verify_schema
-from contexts.medical_qa.domain.graph.validator import effective_limit, set_limit
+from contexts.medical_qa.domain.graph.validator import effective_limit, page, set_limit
 from contexts.medical_qa.domain.intent.classifier import Classification, IntentClassifier
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import (
@@ -315,6 +316,34 @@ class GraphRecall:
             return False
         return True
 
+    def _resume_from_history(
+        self, history: Sequence[tuple[str, str]]
+    ) -> tuple[str | None, str]:
+        """从历史里找最近一句能链出实体的话，恢复 `$name` 与句式。
+
+        翻到第三页时，上一句是「再列 30 个」，本身没有实体；要一路往回找到最初
+        那句「哪些病的症状是腹痛」，否则参数恢复不了、翻页直接失败。
+
+        Args:
+            history: 本次会话已有的轮次，按时间正序。
+
+        Returns:
+            (实体名或 None, 该句的主意图值或空串)。
+        """
+        assert self._linker is not None and self._classifier is not None
+        for role, text in reversed(list(history)):
+            if role != "user" or not (text or "").strip():
+                continue
+            try:
+                question = Question(original=text)
+                question = question.with_entities(self._linker.link(question.normalized))
+                classification = self._classifier.classify(question)
+            except (DomainError, ValueError):
+                continue
+            if question.entities:
+                return question.entities[0].name, classification.intent.value
+        return None, ""
+
     def _probe_total(self, query: GraphQuery) -> int | None:
         """把同一语句的 LIMIT 抬高再跑一次，拿到精确行数。
 
@@ -489,6 +518,117 @@ class GraphRecall:
         if isinstance(value, (int, float)):
             return int(value)
         return None
+
+    # --- 入口四：追问翻页（复用上一轮的语句） ---
+    def page_saved(
+        self,
+        cypher: str,
+        request: PageRequest,
+        *,
+        history: Sequence[tuple[str, str]],
+    ) -> RecallResult | None:
+        """把上一轮执行过的语句翻到下一页。
+
+        翻页不是新问题：不调改写、不调生成，只换 SKIP/LIMIT。`$name` 的值从历史里
+        最近一句能链出实体的话恢复——语句里存的是占位符，参数没有落库。
+
+        Args:
+            cypher: 上一轮实际执行的语句。
+            request: 翻页请求（offset / limit）。
+            history: 本次会话已有的轮次，`(role, text)`，按时间正序。
+
+        Returns:
+            翻页结果；无法翻页（缺依赖、参数恢复不了、语句不过校验）时返回 None，
+            由调用方退回正常链路。
+        """
+        if self._linker is None or self._classifier is None:
+            return None
+        name, intent_value = self._resume_from_history(history)
+        params: dict[str, object] = {}
+        if "$name" in cypher:
+            if not name:
+                return None
+            params["name"] = name
+        params: dict[str, object] = {}
+        if "$name" in cypher:
+            if not name:
+                return None
+            params["name"] = name
+
+        notes: list[str] = []
+        try:
+            paged = page(cypher, request.offset, request.limit, max_limit=MAX_PAGE)
+        except DomainError:
+            return None
+        query = GraphQuery(cypher=paged, params=params, intent="PAGE", max_limit=MAX_PAGE)
+
+        # 复用旧语句也要过一遍校验链：它只是「上一轮跑过」，不是「这一轮一定合法」
+        schema = self._schema(notes)
+        try:
+            verify_schema(paged, schema)
+            if self._inspector is not None:
+                self._inspector.explain(query)
+        except (InvalidQueryError, GraphUnavailableError) as exc:
+            logger.info("stored cypher not reusable for paging: %s", type(exc).__name__)
+            return None
+
+        started = time.perf_counter()
+        try:
+            result = self._graph.execute(query)
+        except GraphUnavailableError as exc:
+            logger.warning("paging query failed: %s", exc.detail)
+            return self._failed({"graph": _ms(started)}, "知识图谱查询失败")
+        timings = {"graph": _ms(started)}
+
+        # 总数要用「不带 SKIP」的语句数：翻页语句带 SKIP 30 会少算 30 条
+        # （第一版就踩了这个：第 3 页报「共 971 种」）
+        try:
+            counter = page(cypher, 0, COUNT_PROBE_LIMIT, max_limit=COUNT_PROBE_LIMIT)
+        except DomainError:
+            counter = cypher
+        total = self._probe_total(
+            GraphQuery(cypher=counter, params=params, max_limit=COUNT_PROBE_LIMIT)
+        )
+        names = _names(result)
+        head = request.offset + 1
+
+        if not names:
+            text = f"已经列到 {total} 条，没有更多了。" if total else "没有更多了。"
+            return RecallResult(
+                text=text,
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.OK,
+                intent=intent_value,
+                path="page",
+                cypher=_clip(paged),
+            )
+
+        tail = request.offset + len(names)
+        if total is not None:
+            span = f"第 {head}–{tail} 条，共 {total} 种"
+            if total > tail:
+                span += f"，还有 {total - tail} 条"
+        else:
+            span = f"第 {head}–{tail} 条"
+        sentence = self._phrased_text(intent_value, name, names, cypher)
+        return RecallResult(
+            text=f"{sentence.rstrip('。')}（{span}）。",
+            evidence=(
+                Evidence(
+                    kind=EvidenceKind.GRAPH,
+                    title=name or "知识图谱",
+                    detail=f"上一轮查询翻页（{span}）",
+                ),
+            ),
+            timings=timings,
+            notes=tuple(notes),
+            status=AnswerStatus.OK,
+            intent=intent_value,
+            path="page",
+            # 存下这一页的语句（含 SKIP），下一次「再列」才能算出下一页从哪开始
+            cypher=_clip(paged),
+        )
 
     # --- 入口二：单发模板查询（agent 的 graph_template 工具） ---
     def template(

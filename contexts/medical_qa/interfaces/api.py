@@ -100,6 +100,33 @@ def _thread_history(
     return tuple((row["role"], row["text"]) for row in messages[-limit:])
 
 
+def _last_cypher(store: AppStore, conversation_id: str, mode: str) -> str | None:
+    """取上一条助手消息执行过的语句。
+
+    用途：用户说「再列 30 个」时，服务端要有东西可翻页。语句里存的是 `$name`
+    占位符，参数没有落库，由服务层用上一轮问句重新链接恢复。
+
+    Args:
+        store: 应用存储。
+        conversation_id: 会话 id。
+        mode: 模式（每个模式一条独立线程）。
+
+    Returns:
+        语句文本；没有可复用语句时返回 None。
+    """
+    try:
+        messages = store.list_messages(conversation_id, mode=mode)
+    except Exception:
+        logger.warning("failed to load previous cypher", exc_info=True)
+        return None
+    for row in reversed(messages):
+        if row["role"] == "assistant":
+            return row["cypher"] or None
+        if row["role"] == "user":
+            break
+    return None
+
+
 def create_app(container: Container | None = None) -> FastAPI:
     """创建并配置 FastAPI 应用。
 
@@ -414,7 +441,12 @@ def create_app(container: Container | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="conversation_full")
 
         history = _thread_history(store, conversation["id"], payload.mode)
-        answer = qa.answer(payload.question, payload.mode, history=history)
+        answer = qa.answer(
+            payload.question,
+            payload.mode,
+            history=history,
+            previous_cypher=_last_cypher(store, conversation["id"], payload.mode),
+        )
         request_id = getattr(request.state, "request_id", None)
         # 问答记录用于发现「答不了」的问题：任何状态都要留档，且不能影响本次响应
         try:

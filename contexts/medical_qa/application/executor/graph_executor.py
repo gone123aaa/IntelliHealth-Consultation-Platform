@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 from contexts.medical_qa.application.executor.base import ExecContext, LinkerLike
@@ -40,6 +41,8 @@ from contexts.medical_qa.domain.ports import GraphInspectorPort, GraphPort, LLMP
 
 # 兼容名：这层改造前叫 GraphSegment，hybrid 执行器与既有调用方仍按此名引用
 GraphSegment = RecallResult
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "ANCHOR_FAILED_TEXT",
@@ -170,6 +173,13 @@ class GraphExecutor:
         Returns:
             图谱段；失败时 `failed=True` 且 text 为错误文案。
         """
+        if ctx.page is not None and ctx.previous_cypher:
+            paged = self._recall.page_saved(
+                ctx.previous_cypher, ctx.page, history=ctx.history
+            )
+            if paged is not None:
+                return paged
+            logger.info("paging not reusable, falling back to normal recall")
         return self._recall.recall(ctx, allow_nl2cypher=self._allow_nl2cypher)
 
 

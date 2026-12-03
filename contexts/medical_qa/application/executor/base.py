@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, Protocol
 
+from contexts.medical_qa.application.followup import PageRequest
 from contexts.medical_qa.domain.model import Answer, AnswerStatus, Entity
 from contexts.medical_qa.domain.strategy.mode import MODE_LABELS_CN, Mode
 
@@ -46,11 +47,15 @@ class ExecContext:
         text: 用户原始问题（未归一化，保留原始标点供分类器统计多问句）。
         mode: 本次执行模式，显式模式下必不为 AUTO。
         history: 同一线程里之前的对话轮次，`(role, text)`，按时间正序；单轮时为空。
+        page: 翻页请求；非空表示「再列 N 个」这类追问，应复用上一轮语句。
+        previous_cypher: 上一轮实际执行的语句，翻页时复用它。
     """
 
     text: str
     mode: Mode
     history: tuple[tuple[str, str], ...] = ()
+    page: PageRequest | None = None
+    previous_cypher: str | None = None
 
 
 @dataclass(slots=True)

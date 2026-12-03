@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from contexts.medical_qa.application.context import needs_rewrite, rewrite_question, transcript
+from contexts.medical_qa.application.context import (
+    REWRITE_SYSTEM,
+    needs_rewrite,
+    rewrite_question,
+    transcript,
+)
 from tests.fake_ports import FakeLLM
 
 
@@ -18,12 +23,35 @@ def test_needs_rewrite_on_vague_or_short_question():
     assert needs_rewrite("二甲双胍常见的不良反应有哪些", history) is False
 
 
-def test_transcript_is_compact():
-    history = [("user", "二甲双胍是什么"), ("assistant", "答" * 400)]
+def test_transcript_keeps_previous_question_and_clips_answer():
+    # 2026-12-03 实况：回答被压成 160 字病名墙，改写器只看见一堆名词
+    history = [
+        ("user", "哪些病的症状是腹痛"),
+        (
+            "assistant",
+            "出现「腹痛」时，可能与以下健康问题相关：汞中毒、咖啡因与氨茶碱中毒、老年肺炎",
+        ),
+    ]
+    text = transcript(history)
+    assert "上一轮问题：哪些病的症状是腹痛" in text
+    assert "上一轮结论：出现「腹痛」时，可能与以下健康问题相关" in text
+    assert "汞中毒" not in text
+
+
+def test_transcript_compresses_older_turns():
+    history = [
+        ("user", "二甲双胍是什么"),
+        ("assistant", "答" * 400),
+        ("user", "哪些病的症状是腹痛"),
+        ("assistant", "出现「腹痛」时，可能与以下健康问题相关：汞中毒"),
+    ]
     text = transcript(history)
     assert "用户：二甲双胍是什么" in text
-    assert "助手：" in text
-    assert len(text) < 260  # 长回答被截断
+    assert len(text) < 400
+
+
+def test_rewrite_prompt_forbids_direction_change():
+    assert "不得改变提问方向" in REWRITE_SYSTEM
 
 
 def test_rewrite_returns_model_output():

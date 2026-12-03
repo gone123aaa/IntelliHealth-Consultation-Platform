@@ -30,6 +30,12 @@ _FORBIDDEN = re.compile(
 _ALLOWED_START = re.compile(r"^\s*(MATCH|OPTIONAL\s+MATCH|WITH|RETURN|UNWIND)\b", re.IGNORECASE)
 _RETURN = re.compile(r"\bRETURN\b", re.IGNORECASE)
 _LIMIT_NUM = re.compile(r"\bLIMIT\s+(\d+)", re.IGNORECASE)
+_SKIP_NUM = re.compile(r"\bSKIP\s+(\d+)", re.IGNORECASE)
+# 尾部可选的 ORDER BY / SKIP / LIMIT：翻页前先整段剥掉再重新拼
+_TAIL_CLAUSES = re.compile(
+    r"(?:\s+ORDER\s+BY\s+.*)?(?:\s+SKIP\s+\d+)?(?:\s+LIMIT\s+\d+)?\s*$",
+    re.IGNORECASE,
+)
 
 
 def validate(cypher: str) -> str:
@@ -122,6 +128,49 @@ def effective_limit(cypher: str) -> int | None:
     """
     match = _LIMIT_NUM.search(cypher)
     return int(match.group(1)) if match else None
+
+
+def effective_skip(cypher: str) -> int | None:
+    """读出语句里显式写的 SKIP 值。
+
+    翻页要用它算下一页的偏移：上一页 `SKIP 30 LIMIT 30`，下一页从 60 开始。
+
+    Args:
+        cypher: 待检查的语句。
+
+    Returns:
+        显式 SKIP 的数字；没写 SKIP 时返回 None。
+    """
+    match = _SKIP_NUM.search(cypher)
+    return int(match.group(1)) if match else None
+
+
+def page(cypher: str, offset: int, limit: int, max_limit: int = MAX_LIMIT) -> str:
+    """把语句改成第 N 页：保证有 `ORDER BY name`，且 SKIP 排在 LIMIT 前面。
+
+    分页语句来自上一轮已执行过的查询，这里先剥掉尾部的 ORDER BY / SKIP / LIMIT
+    再重新拼——否则 `LIMIT 30` 后面追加 SKIP 会变成非法语句。
+
+    Args:
+        cypher: 上一轮执行的语句。
+        offset: 跳过多少条。
+        limit: 本页取多少条。
+        max_limit: 允许的最大条数。
+
+    Returns:
+        可执行的翻页语句。
+
+    Raises:
+        InvalidQueryError: 语句未通过只读校验，或剥完子句后为空。
+    """
+    body = _TAIL_CLAUSES.sub("", validate(cypher)).rstrip()
+    if not body:
+        raise InvalidQueryError("empty cypher after stripping tail clauses")
+    offset = max(0, int(offset))
+    limit = max(1, min(int(limit), max_limit))
+    # 排序用返回列的别名（契约要求 AS name）：不依赖上一轮写成什么变量名，
+    # 也让「第 31–60 条」这种说法在多次请求之间对得上
+    return f"{body}\nORDER BY name\nSKIP {offset}\nLIMIT {limit}"
 
 
 def prepare(cypher: str, limit: int = 20, max_limit: int = MAX_LIMIT) -> str:
