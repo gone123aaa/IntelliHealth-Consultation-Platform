@@ -18,6 +18,7 @@ import time
 from dataclasses import replace
 from typing import Protocol, Sequence
 
+from contexts.medical_qa.application.context import transcript
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
 from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
@@ -89,16 +90,18 @@ class RagAnswerService:
         self._top_k = top_k
         self._evidence_limit = evidence_limit
 
-    def answer(self, question: str) -> Answer:
+    def answer(self, question: str, history: Sequence[tuple[str, str]] = ()) -> Answer:
         """回答一个开放式问题。
 
         Args:
-            question: 用户原始问题。
+            question: 用户问题（有上文时是改写后的版本）。
+            history: 之前的对话轮次；只用于提示词，不参与检索。
 
         Returns:
             带证据与提示的 Answer；无召回为 `insufficient`，检索整体不可用为 `error`。
         """
         started = time.perf_counter()
+        transcript_text = transcript(history) if history else ""
         try:
             result = retrieve_detailed(self._retriever, question, top_k=self._top_k)
         except DomainError as exc:
@@ -143,7 +146,11 @@ class RagAnswerService:
         used_llm = False
         if self._llm is not None and getattr(self._llm, "available", False):
             try:
-                text = self._llm.complete(RAG_SYSTEM, build_user_prompt(question, hits), temperature=0.2)
+                text = self._llm.complete(
+                    RAG_SYSTEM,
+                    build_user_prompt(question, hits, history=transcript_text),
+                    temperature=0.2,
+                )
                 text = self._clean(text)
                 used_llm = True
             except Exception as exc:

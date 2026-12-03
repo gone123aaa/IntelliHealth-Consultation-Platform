@@ -288,6 +288,7 @@ class Answer:
         timings: 各阶段耗时（毫秒），键序见契约文档；命中缓存时为空。
         notes: 降级、重试等人类可读说明，逐条展示给用户。
         trace: agent 模式的工具调用轨迹，其它模式为空元组。
+        resolved_text: 有上文时改写后的问题；与原文相同时为 None。
     """
 
     text: str
@@ -303,6 +304,7 @@ class Answer:
     timings: Mapping[str, int] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
     trace: tuple[ToolCall, ...] = ()
+    resolved_text: str | None = None
 
     def __post_init__(self) -> None:
         """把字符串形式的 status / route 统一转换为枚举。"""

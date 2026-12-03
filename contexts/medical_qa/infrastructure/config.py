@@ -91,6 +91,10 @@ class Settings(BaseSettings):
     # 当前 0.55 是在 1277 块语料上实测（库内最低 0.485、库外最高 0.534）得到的起点。
     retrieval_min_score: float = 0.55
 
+    # --- 会话 ---
+    conversation_max_messages: int = 50   # 单会话消息上限（一问一答算两条）
+    conversation_max_per_user: int = 50   # 每人会话数上限
+
     # --- 四模式策略 ---
     graph_nl2cypher: bool = True          # graph 模式是否允许 NL2Cypher 兜底
     graph_schema_ttl_s: int = 300         # 图谱结构白名单缓存秒数

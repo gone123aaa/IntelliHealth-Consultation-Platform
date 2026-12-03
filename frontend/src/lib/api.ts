@@ -12,6 +12,9 @@ import type {
   ChatMode,
   ChatResponse,
   ConfigResponse,
+  ConversationDetail,
+  ConversationItem,
+  ConversationListResponse,
   ErrorListResponse,
   ErrorResponse,
   HealthResponse,
@@ -80,10 +83,11 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 20_0
 export async function ask(
   question: string,
   mode: ChatMode,
-  external?: AbortSignal,
+  options: { conversationId?: string | null; signal?: AbortSignal } = {},
 ): Promise<ChatResponse> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS[mode])
+  const external = options.signal
   const onExternalAbort = () => controller.abort()
   external?.addEventListener('abort', onExternalAbort, { once: true })
   try {
@@ -91,7 +95,11 @@ export async function ask(
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, mode }),
+      body: JSON.stringify({
+        question,
+        mode,
+        conversation_id: options.conversationId ?? null,
+      }),
       signal: controller.signal,
     })
     const payload: unknown = await response.json().catch(() => null)
@@ -133,6 +141,34 @@ export async function me(): Promise<Session | null> {
     if (error instanceof ApiError && error.httpStatus === 401) return null
     throw error
   }
+}
+
+// --- 会话 ---
+
+export function listConversations(): Promise<ConversationListResponse> {
+  return request<ConversationListResponse>('/v1/conversations')
+}
+
+export function getConversation(id: string): Promise<ConversationDetail> {
+  return request<ConversationDetail>(`/v1/conversations/${id}`)
+}
+
+export function createConversation(title = ''): Promise<ConversationItem> {
+  return request<ConversationItem>('/v1/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title }),
+  })
+}
+
+export function renameConversation(id: string, title: string): Promise<ConversationItem> {
+  return request<ConversationItem>(`/v1/conversations/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  })
+}
+
+export function deleteConversation(id: string): Promise<void> {
+  return request<void>(`/v1/conversations/${id}`, { method: 'DELETE' })
 }
 
 // --- 管理端 ---

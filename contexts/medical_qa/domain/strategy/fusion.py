@@ -95,17 +95,25 @@ def build_followup_query(question: str, terms: Sequence[str]) -> str:
     return f"{question} {' '.join(trimmed)}"
 
 
-def build_fusion_prompt(question: str, fact_text: str, doc_lines: Sequence[str]) -> str:
+def build_fusion_prompt(
+    question: str,
+    fact_text: str,
+    doc_lines: Sequence[str],
+    *,
+    history: str = "",
+) -> str:
     """拼装融合提示词的用户部分。
 
     Args:
-        question: 用户原始问题。
+        question: 用户问题（有上文时是改写后的版本）。
         fact_text: 图谱事实文本（可为空）。
         doc_lines: 已带编号的文献摘录行，如 `[1] 高血压患者应限盐……`。
+        history: 最近几轮对话的紧凑文本；空串表示单轮。
 
     Returns:
         供 LLM 使用的用户提示词。
     """
     facts = fact_text.strip() or "（无）"
     docs = "\n".join(doc_lines).strip() or "（无）"
-    return f"【图谱事实】\n{facts}\n\n【文献摘录】\n{docs}\n\n【问题】{question}"
+    context = f"【对话上文】\n{history}\n\n" if history else ""
+    return f"{context}【图谱事实】\n{facts}\n\n【文献摘录】\n{docs}\n\n【问题】{question}"

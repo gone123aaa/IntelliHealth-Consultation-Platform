@@ -53,14 +53,21 @@ def build_context(hits: Sequence[DocumentHit], *, max_chars: int = 300) -> str:
     return "\n".join(lines)
 
 
-def build_user_prompt(question: str, hits: Sequence[DocumentHit]) -> str:
+def build_user_prompt(
+    question: str,
+    hits: Sequence[DocumentHit],
+    *,
+    history: str = "",
+) -> str:
     """拼装完整的用户提示词。
 
     Args:
-        question: 用户原始问题。
+        question: 用户原始问题（有上文时是改写后的版本）。
         hits: 召回结果。
+        history: 最近几轮对话的紧凑文本；空串表示单轮。
 
     Returns:
-        含【参考资料】与【问题】的提示词文本。
+        含【对话上文】【参考资料】与【问题】的提示词文本。
     """
-    return f"【参考资料】\n{build_context(hits)}\n\n【问题】{question}\n\n请给出回答："
+    context = f"【对话上文】\n{history}\n\n" if history else ""
+    return f"{context}【参考资料】\n{build_context(hits)}\n\n【问题】{question}\n\n请给出回答："

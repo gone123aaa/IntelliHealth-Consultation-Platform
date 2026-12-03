@@ -20,6 +20,7 @@ import logging
 import time
 from typing import Protocol, Sequence
 
+from contexts.medical_qa.application.context import transcript
 from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.executor.graph_executor import GraphSegment, SegmenterLike
 from contexts.medical_qa.domain.errors import DomainError
@@ -173,7 +174,7 @@ class HybridExecutor:
             status = AnswerStatus.OK
         else:
             started = time.perf_counter()
-            text, used_llm = self._compose(ctx.text, facts, hits, notes)
+            text, used_llm = self._compose(ctx.text, facts, hits, notes, ctx.history)
             compose_ms = _ms(started)
             if compose_ms > 0:
                 timings["compose"] = compose_ms
@@ -204,6 +205,7 @@ class HybridExecutor:
         facts: str,
         hits: Sequence[DocumentHit],
         notes: list[str],
+        history: Sequence[tuple[str, str]] = (),
     ) -> tuple[str, bool]:
         """把事实与文献综合成正文。
 
@@ -223,7 +225,9 @@ class HybridExecutor:
         if self._llm is None or not getattr(self._llm, "available", False):
             return self._extractive(facts, lines), False
 
-        prompt = build_fusion_prompt(question, facts, lines)
+        prompt = build_fusion_prompt(
+            question, facts, lines, history=transcript(history) if history else ""
+        )
         try:
             raw = self._llm.complete(FUSION_SYSTEM, prompt, temperature=0.2)
         except Exception as exc:

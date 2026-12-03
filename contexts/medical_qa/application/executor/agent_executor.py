@@ -168,7 +168,11 @@ class AgentExecutor:
         if self._llm is None or not getattr(self._llm, "available", False):
             return self._fallback_answer(ctx, notes + ["模型不可用，已回退到固定多跳编排"], started)
 
-        messages: list[dict[str, Any]] = [{"role": "user", "content": ctx.text}]
+        # 上文按对话消息回填给模型：工具调用循环天然支持多轮，不用另拼提示词
+        messages: list[dict[str, Any]] = [
+            {"role": role, "content": text} for role, text in ctx.history[-6:]
+        ]
+        messages.append({"role": "user", "content": ctx.text})
         content = ""
         finished = False
 

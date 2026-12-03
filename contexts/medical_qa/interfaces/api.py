@@ -36,6 +36,12 @@ from contexts.medical_qa.interfaces.schema import (
     ConfigItem,
     ConfigPatch,
     ConfigResponse,
+    ConversationCreate,
+    ConversationDetail,
+    ConversationItem,
+    ConversationListResponse,
+    ConversationMessage,
+    ConversationRename,
     ErrorBody,
     ErrorEventItem,
     ErrorListResponse,
@@ -52,6 +58,43 @@ from contexts.medical_qa.interfaces.schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _title_from(question: str) -> str:
+    """用首问生成会话标题。
+
+    Args:
+        question: 用户第一句问题。
+
+    Returns:
+        最多 18 字的标题；空问题时给默认标题。
+    """
+    text = " ".join((question or "").split())
+    if not text:
+        return "新对话"
+    return text[:18] + "…" if len(text) > 18 else text
+
+
+def _thread_history(
+    store: AppStore,
+    conversation_id: str,
+    mode: str,
+    *,
+    limit: int = 6,
+) -> tuple[tuple[str, str], ...]:
+    """取某条线程最近的若干条消息作为对话上文。
+
+    Args:
+        store: 应用存储。
+        conversation_id: 会话 id。
+        mode: 模式（每个模式一条独立线程）。
+        limit: 最多取几条消息（一问一答算两条）。
+
+    Returns:
+        `(role, text)` 元组，按时间正序。
+    """
+    messages = store.list_messages(conversation_id, mode=mode)
+    return tuple((row["role"], row["text"]) for row in messages[-limit:])
 
 
 def create_app(container: Container | None = None) -> FastAPI:
@@ -185,6 +228,92 @@ def create_app(container: Container | None = None) -> FastAPI:
         return SessionResponse(username=user.username, role=user.role, role_label=user.role_label)
 
 
+    # --- 会话 ---
+    @app.post("/v1/conversations", response_model=ConversationItem, status_code=201, tags=["conversation"])
+    def create_conversation(
+        payload: ConversationCreate,
+        user: Session = Depends(current_user),
+    ) -> ConversationItem:
+        """新建会话。
+
+        Raises:
+            HTTPException: 超过每人会话上限且没有空会话可回收时返回 409。
+        """
+        conversation = store.create_conversation(
+            username=user.username,
+            title=payload.title.strip() or "新对话",
+            max_per_user=settings.conversation_max_per_user,
+        )
+        if conversation is None:
+            raise HTTPException(status_code=409, detail="too_many_conversations")
+        return ConversationItem(**conversation)
+
+    @app.get("/v1/conversations", response_model=ConversationListResponse, tags=["conversation"])
+    def list_conversations(user: Session = Depends(current_user)) -> ConversationListResponse:
+        """列出当前账号的会话（按最近更新倒序）。"""
+        return ConversationListResponse(
+            items=[ConversationItem(**row) for row in store.list_conversations(user.username)]
+        )
+
+    @app.get(
+        "/v1/conversations/{conversation_id}",
+        response_model=ConversationDetail,
+        tags=["conversation"],
+    )
+    def conversation_detail(
+        conversation_id: str,
+        user: Session = Depends(current_user),
+    ) -> ConversationDetail:
+        """取会话详情，含全部模式线程的消息。"""
+        conversation = store.get_conversation(conversation_id, user.username)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="conversation_not_found")
+        messages = [
+            ConversationMessage(
+                id=row["id"],
+                mode=row["mode"],
+                role=row["role"],
+                text=row["text"],
+                status=row.get("status"),
+                resolved_question=row.get("resolved_question"),
+                evidence=[EvidenceItem(**item) for item in (row.get("evidence") or [])],
+                notes=list(row.get("notes") or []),
+                agent_trace=[TraceItem(**item) for item in (row.get("agent_trace") or [])],
+                elapsed_ms=int(row.get("elapsed_ms") or 0),
+                created_at=row["created_at"],
+            )
+            for row in store.list_messages(conversation_id)
+        ]
+        return ConversationDetail(**conversation, messages=messages)
+
+    @app.patch(
+        "/v1/conversations/{conversation_id}",
+        response_model=ConversationItem,
+        tags=["conversation"],
+    )
+    def rename_conversation(
+        conversation_id: str,
+        payload: ConversationRename,
+        user: Session = Depends(current_user),
+    ) -> ConversationItem:
+        """重命名会话。"""
+        if not store.rename_conversation(conversation_id, user.username, payload.title):
+            raise HTTPException(status_code=404, detail="conversation_not_found")
+        conversation = store.get_conversation(conversation_id, user.username)
+        if conversation is None:  # 刚改成功又被删：按不存在处理
+            raise HTTPException(status_code=404, detail="conversation_not_found")
+        return ConversationItem(**conversation)
+
+    @app.delete("/v1/conversations/{conversation_id}", status_code=204, tags=["conversation"])
+    def delete_conversation(
+        conversation_id: str,
+        user: Session = Depends(current_user),
+    ) -> Response:
+        """删除会话及其消息。"""
+        if not store.delete_conversation(conversation_id, user.username):
+            raise HTTPException(status_code=404, detail="conversation_not_found")
+        return Response(status_code=204)
+
     @app.get("/", response_model=ServiceInfo, tags=["meta"])
     def service_info() -> ServiceInfo:
         """返回服务元信息。"""
@@ -244,7 +373,26 @@ def create_app(container: Container | None = None) -> FastAPI:
         qa = container.qa
         if qa is None:
             raise HTTPException(status_code=503, detail="qa service not ready")
-        answer = qa.answer(payload.question, payload.mode)
+
+        conversation = None
+        if payload.conversation_id:
+            conversation = store.get_conversation(payload.conversation_id, user.username)
+            if conversation is None:
+                raise HTTPException(status_code=404, detail="conversation_not_found")
+        else:
+            # 兼容旧调用：不带会话 id 就开一个新会话，单轮行为与之前一致
+            conversation = store.create_conversation(
+                username=user.username,
+                title=_title_from(payload.question),
+                max_per_user=settings.conversation_max_per_user,
+            )
+            if conversation is None:
+                raise HTTPException(status_code=409, detail="too_many_conversations")
+        if conversation["message_count"] + 2 > settings.conversation_max_messages:
+            raise HTTPException(status_code=409, detail="conversation_full")
+
+        history = _thread_history(store, conversation["id"], payload.mode)
+        answer = qa.answer(payload.question, payload.mode, history=history)
         request_id = getattr(request.state, "request_id", None)
         # 问答记录用于发现「答不了」的问题：任何状态都要留档，且不能影响本次响应
         try:
@@ -276,21 +424,52 @@ def create_app(container: Container | None = None) -> FastAPI:
                 mode=answer.mode,
                 detail="/".join(answer.notes)[:300] if answer.notes else None,
             )
+        evidence_items = [
+            EvidenceItem(
+                kind=item.kind.value,
+                title=item.title,
+                detail=item.detail,
+                source=item.source,
+                # stage 由证据类型派生：图谱证据来自 graph 路，文献证据来自 rag 路
+                stage="graph" if item.kind is EvidenceKind.GRAPH else "rag",
+            )
+            for item in answer.evidence
+        ]
+
+        # 写会话：先落用户问题，再落回答；写失败不影响本次响应
+        message_id: int | None = None
+        try:
+            store.append_message(
+                conversation_id=conversation["id"],
+                mode=answer.mode or payload.mode,
+                role="user",
+                text=payload.question,
+                max_messages=settings.conversation_max_messages,
+            )
+            message_id = store.append_message(
+                conversation_id=conversation["id"],
+                mode=answer.mode or payload.mode,
+                role="assistant",
+                text=answer.text,
+                status=answer.status.value,
+                resolved_question=answer.resolved_text,
+                evidence=[item.model_dump() for item in evidence_items],
+                notes=list(answer.notes),
+                trace=[
+                    dict(tool=call.tool, args=dict(call.args), ms=call.ms, ok=call.ok, note=call.note)
+                    for call in answer.trace
+                ],
+                elapsed_ms=answer.elapsed_ms,
+                max_messages=settings.conversation_max_messages,
+            )
+        except Exception:
+            logger.warning("failed to append conversation message", exc_info=True)
+
         return ChatResponse(
             answer=answer.text,
             status=answer.status.value,
             intent=answer.intent,
-            evidence=[
-                EvidenceItem(
-                    kind=item.kind.value,
-                    title=item.title,
-                    detail=item.detail,
-                    source=item.source,
-                    # stage 由证据类型派生：图谱证据来自 graph 路，文献证据来自 rag 路
-                    stage="graph" if item.kind is EvidenceKind.GRAPH else "rag",
-                )
-                for item in answer.evidence
-            ],
+            evidence=evidence_items,
             disclaimer=answer.disclaimer,
             meta=ChatMeta(
                 intent=answer.intent,
@@ -306,6 +485,9 @@ def create_app(container: Container | None = None) -> FastAPI:
                 elapsed_ms=answer.elapsed_ms,
                 degraded=answer.degraded,
             ),
+            conversation_id=conversation["id"],
+            message_id=message_id,
+            resolved_question=answer.resolved_text,
         )
 
     # 管理端展示的配置项：只读的是运行参数，可写的是白名单里的两项。
@@ -491,6 +673,18 @@ def create_app(container: Container | None = None) -> FastAPI:
                         message="管理员账号不提供问答功能，请使用咨询人员账号。",
                     )
                 ).model_dump(),
+            )
+        # 会话相关的业务拒绝：给前端可区分的错误码，而不是笼统的 http_error
+        business = {
+            "conversation_not_found": ("conversation_not_found", "会话不存在，或不属于当前账号。"),
+            "conversation_full": ("conversation_full", "这个会话的消息已达上限，请新建会话。"),
+            "too_many_conversations": ("too_many_conversations", "会话数量已达上限，请先删除一些会话。"),
+        }.get(str(exc.detail))
+        if business is not None:
+            code, message = business
+            return JSONResponse(
+                status_code=exc.status_code,
+                content=ErrorResponse(error=ErrorBody(code=code, message=message)).model_dump(),
             )
         code = {
             401: "unauthenticated",

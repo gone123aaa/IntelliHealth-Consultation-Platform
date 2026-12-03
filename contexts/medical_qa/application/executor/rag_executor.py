@@ -61,5 +61,5 @@ class RagExecutor:
         Returns:
             沿用用例产出的 Answer，仅补上模式标记与路由。
         """
-        answer = self._rag.answer(ctx.text)
+        answer = self._rag.answer(ctx.text, history=ctx.history)
         return replace(answer, mode=ctx.mode.value)

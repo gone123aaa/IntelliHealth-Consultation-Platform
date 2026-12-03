@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, Sequence
 
 if TYPE_CHECKING:
     from contexts.medical_qa.application.agent import MultiHopAgent
@@ -33,6 +33,7 @@ from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import Answer, AnswerStatus, Entity, Question, Route, normalize_text
 from contexts.medical_qa.domain.ports import CachePort, GraphPort, LLMPort
 from contexts.medical_qa.domain.strategy.mode import Mode, parse_mode
+from contexts.medical_qa.application.context import needs_rewrite, rewrite_question
 from contexts.medical_qa.application.executor.base import ExecContext, Executor
 from contexts.medical_qa.application.executor.registry import build_executors
 from contexts.medical_qa.application.singleflight import SingleFlight
@@ -181,12 +182,18 @@ class QAService:
         classification = self._classifier.classify(question)
         return question.with_intent(classification.intent.value, classification.confidence), classification
 
-    def answer(self, text: str, mode: str = "auto") -> Answer:
+    def answer(
+        self,
+        text: str,
+        mode: str = "auto",
+        history: Sequence[tuple[str, str]] = (),
+    ) -> Answer:
         """回答一个用户问题（含模式分发、缓存、单飞与错误脱敏）。
 
         Args:
             text: 用户原始问题。
             mode: 执行模式，见 `domain/strategy/mode.py`；缺省 auto 保持既有行为。
+            history: 同一线程里之前的对话轮次 `(role, text)`，按时间正序；单轮时为空。
 
         Returns:
             统一的 Answer；内部异常已转换为可展示回答或降级提示。
@@ -201,23 +208,32 @@ class QAService:
                 route=Route.FALLBACK,
             )
 
+        turns = tuple(history)
+        # 有上文且问题本身读不出对象时，先改写成独立问句：检索用的是问题原文
+        resolved = text
+        if turns and needs_rewrite(text, turns):
+            resolved = rewrite_question(self._llm, text, turns)
+
         started = time.perf_counter()
-        key = cache_key(parsed, text)
-        cached = self._read_cache(key)
-        if cached is not None:
-            # 命中缓存时重算 elapsed_ms、清空 timings：契约要求缓存命中不返回阶段耗时
-            return replace(
-                cached,
-                cached=True,
-                mode=parsed.value,
-                timings={},
-                elapsed_ms=int((time.perf_counter() - started) * 1000),
-            )
+        # 多轮答案依赖上文，缓存键覆盖不了整段对话：有上文时不读也不写缓存
+        allow_cache = not turns
+        key = cache_key(parsed, resolved)
+        if allow_cache:
+            cached = self._read_cache(key)
+            if cached is not None:
+                # 命中缓存时重算 elapsed_ms、清空 timings：契约要求缓存命中不返回阶段耗时
+                return replace(
+                    cached,
+                    cached=True,
+                    mode=parsed.value,
+                    timings={},
+                    elapsed_ms=int((time.perf_counter() - started) * 1000),
+                )
 
         def compute() -> Answer:
             """执行真实计算并统一兜底异常。"""
             try:
-                result = self._dispatch(parsed, text)
+                result = self._dispatch(parsed, resolved, turns)
             except DomainError as exc:
                 logger.info("qa domain error: %s: %s", exc.code, exc.detail)
                 result = Answer(
@@ -244,13 +260,27 @@ class QAService:
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
             )
 
-        answer = self._singleflight.do(key, compute) if self._singleflight else compute()
+        answer = (
+            self._singleflight.do(key, compute)
+            if (self._singleflight and allow_cache)
+            else compute()
+        )
         # 仅缓存正常回答，降级/异常结果不缓存，避免故障被固化
-        if answer.status is AnswerStatus.OK:
+        if allow_cache and answer.status is AnswerStatus.OK:
             self._write_cache(key, answer)
-        return replace(answer, mode=parsed.value)
+        return replace(
+            answer,
+            mode=parsed.value,
+            # 改写结果回给上层：界面要显示「它」被理解成了什么
+            resolved_text=resolved if resolved != text else None,
+        )
 
-    def _dispatch(self, mode: Mode, text: str) -> Answer:
+    def _dispatch(
+        self,
+        mode: Mode,
+        text: str,
+        history: tuple[tuple[str, str], ...] = (),
+    ) -> Answer:
         """按模式分发到对应执行器。
 
         显式模式先做一次「安全 + 寒暄」拦截：这两类判断只依赖正则，
@@ -258,7 +288,8 @@ class QAService:
 
         Args:
             mode: 已解析的模式。
-            text: 用户原始问题。
+            text: 用户问题（有上文时是改写后的版本）。
+            history: 之前的对话轮次；auto 的旧流水线不使用它。
 
         Returns:
             执行器产出的 Answer；auto 直接走既有主流程，保证行为不变。
@@ -285,7 +316,7 @@ class QAService:
                 status=AnswerStatus.ERROR,
                 route=Route.FALLBACK,
             )
-        return executor.run(ExecContext(text=text, mode=mode))
+        return executor.run(ExecContext(text=text, mode=mode, history=history))
 
     def clear_cache(self) -> None:
         """清空回答缓存。

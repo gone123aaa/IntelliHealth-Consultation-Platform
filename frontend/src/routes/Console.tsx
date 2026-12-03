@@ -1,22 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ApiError, TIMEOUT_MS, ask, logout as logoutApi } from '../lib/api'
-import { clearHistory, groupByDay, loadHistory, pushHistory, type HistoryEntry } from '../lib/history'
+import {
+  ApiError,
+  TIMEOUT_MS,
+  ask,
+  deleteConversation,
+  getConversation,
+  listConversations,
+  logout as logoutApi,
+  renameConversation,
+} from '../lib/api'
 import { prefersReducedMotion } from '../lib/motion'
 import { MODE_GUIDES, PROMPT_GROUPS, type ConsoleMode } from '../lib/prompts'
 import { useSession } from '../lib/session'
 import {
   MODE_LABELS,
-  ROUTE_LABELS,
-  TIMING_ORDER,
   type AgentTraceItem,
-  type ChatResponse,
   type ChatStatus,
+  type ConversationItem,
+  type ConversationMessage,
   type EvidenceItem,
 } from '../lib/types'
 import styles from './Console.module.css'
 
-/** 界面上开放的四种模式。 */
+/** 界面上开放的四种模式，每种模式在会话里是一条独立线程。 */
 const MODES: ConsoleMode[] = ['rag', 'graph', 'hybrid', 'agent']
 const START_MODE: ConsoleMode = 'hybrid'
 const MAX_CHARS = 500
@@ -25,22 +32,11 @@ function isMode(value: string | null): value is ConsoleMode {
   return value === 'rag' || value === 'graph' || value === 'hybrid' || value === 'agent'
 }
 
-/** 每个模式各有一份会话：切换选项卡看的是那一份，不是同一份被覆盖。 */
-interface Slot {
-  question: string
-  answer: ChatResponse | null
-  error: string | null
-  busy: boolean
-  /** 等待超过两秒半才提示「可能要久一点」，避免每次提问都吓人。 */
-  slow: boolean
-}
+/** 每个模式一条线程：切换选项卡看到的是该模式自己的对话。 */
+type Threads = Record<ConsoleMode, ConversationMessage[]>
 
-function blankSlot(): Slot {
-  return { question: '', answer: null, error: null, busy: false, slow: false }
-}
-
-function blankSlots(): Record<ConsoleMode, Slot> {
-  return { rag: blankSlot(), graph: blankSlot(), hybrid: blankSlot(), agent: blankSlot() }
+function emptyThreads(): Threads {
+  return { rag: [], graph: [], hybrid: [], agent: [] }
 }
 
 function stageOf(item: EvidenceItem): 'graph' | 'rag' {
@@ -54,7 +50,7 @@ function prettyTitle(title: string): string {
 }
 
 const MODE_ALIAS = MODE_LABELS
-/** 历史里可能存着已下线的模式名：查不到就原样显示，不要显示成 undefined。 */
+/** 历史数据里可能有已下线的模式名：查不到就原样显示。 */
 const MODE_LABEL_MAP: Record<string, string> = MODE_LABELS
 
 function modeLabel(value: string | null): string {
@@ -62,18 +58,25 @@ function modeLabel(value: string | null): string {
   return MODE_LABEL_MAP[value] ?? value
 }
 
-/**
- * 需要显式提醒的业务状态。
- *
- * `ok` 不加标签——否则每张卡片都挂一个"正常"，噪音大于信息。
- * `degraded` 已有单独标签（由 meta.degraded 驱动，含 status=ok 但走了降级路径的情况）。
- */
+/** 左栏时间：今天只给时分，更早给月-日。 */
+function shortTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  return sameDay
+    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : `${date.getMonth() + 1}-${date.getDate()}`
+}
+
 const STATUS_LABELS: Partial<Record<ChatStatus, string>> = {
   insufficient: '依据不足',
   error: '无法回答',
 }
 
-/** 加载中文案：按模式区分，让用户知道"它在干什么"，而不是只有一个转圈。 */
 const LOADING_HINT: Record<ConsoleMode, string> = {
   rag: '正在检索文献',
   graph: '正在查询知识图谱',
@@ -83,11 +86,11 @@ const LOADING_HINT: Record<ConsoleMode, string> = {
 
 const CITE = /^\[(\d+)\]$/
 
-/** 把一段文本里的 [n] 变成可点击的引用按钮。 */
-function withCitations(segment: string, prefix: string, onCite: (n: number) => void) {
+/** 把一段文本里的 [n] 变成引用按钮；不可点击时原样输出。 */
+function withCitations(segment: string, prefix: string, onCite: ((n: number) => void) | null) {
   return segment.split(/(\[\d+\])/g).map((part, index) => {
     const match = part.match(CITE)
-    if (match) {
+    if (match && onCite) {
       const n = Number(match[1])
       return (
         <button
@@ -96,7 +99,6 @@ function withCitations(segment: string, prefix: string, onCite: (n: number) => v
           className={styles.cite}
           onClick={() => onCite(n)}
           aria-label={`查看第 ${n} 条依据`}
-          aria-controls={`ev-${n}`}
         >
           {n}
         </button>
@@ -106,16 +108,15 @@ function withCitations(segment: string, prefix: string, onCite: (n: number) => v
   })
 }
 
-/** 按句切分并逐句入场；引用标记保持可点击。 */
-function renderAnswer(text: string, onCite: (n: number) => void) {
+function renderAnswer(text: string, onCite: ((n: number) => void) | null, keyPrefix: string) {
   const sentences = text.match(/[^。！？\n]+[。！？]?/g) ?? [text]
   return sentences.map((sentence, index) => (
     <span
-      key={`s-${index}`}
+      key={`${keyPrefix}-s-${index}`}
       className={styles.sentence}
-      style={{ animationDelay: `${Math.min(index * 90, 720)}ms` }}
+      style={{ animationDelay: `${Math.min(index * 60, 400)}ms` }}
     >
-      {withCitations(sentence, `s${index}`, onCite)}
+      {withCitations(sentence, `${keyPrefix}-s${index}`, onCite)}
     </span>
   ))
 }
@@ -130,8 +131,7 @@ function formatArgs(args: Record<string, unknown>): string {
 /**
  * 工具调用轨迹：agent 模式唯一的过程可视化。
  *
- * 列表为空时要明确说出来——那说明模型没真的调工具，而是回到了固定编排；
- * 不说的话，用户会以为这次回答也是「一步步查出来的」。
+ * 列表为空时要明确说出来——那说明模型没真的调工具，而是回到了固定编排。
  */
 function ToolTrace({ trace }: { trace: AgentTraceItem[] }) {
   if (trace.length === 0) {
@@ -163,19 +163,55 @@ export default function Console() {
   const modeParam = params.get('mode')
   const mode: ConsoleMode = isMode(modeParam) ? modeParam : START_MODE
 
-  const [slots, setSlots] = useState<Record<ConsoleMode, Slot>>(blankSlots)
+  const [conversations, setConversations] = useState<ConversationItem[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [threads, setThreads] = useState<Threads>(emptyThreads)
   const [input, setInput] = useState('')
-  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory())
+  const [busy, setBusy] = useState<Partial<Record<ConsoleMode, boolean>>>({})
+  const [pending, setPending] = useState<Partial<Record<ConsoleMode, string>>>({})
+  const [errors, setErrors] = useState<Partial<Record<ConsoleMode, string>>>({})
+  const [slow, setSlow] = useState<Partial<Record<ConsoleMode, boolean>>>({})
   const [activeCite, setActiveCite] = useState<number | null>(null)
   const [group, setGroup] = useState(PROMPT_GROUPS[0].id)
+  const [railError, setRailError] = useState<string | null>(null)
   const { session, setSession } = useSession()
   const navigate = useNavigate()
 
   const abortRefs = useRef<Partial<Record<ConsoleMode, AbortController>>>({})
   const nonceRef = useRef<Partial<Record<ConsoleMode, number>>>({})
 
-  const patch = useCallback((target: ConsoleMode, next: Partial<Slot>) => {
-    setSlots((prev) => ({ ...prev, [target]: { ...prev[target], ...next } }))
+  const patch = useCallback((target: ConsoleMode, next: Partial<{ busy: boolean; pending: string; error: string | undefined; slow: boolean }>) => {
+    if (next.busy !== undefined) setBusy((prev) => ({ ...prev, [target]: next.busy }))
+    if (next.pending !== undefined) setPending((prev) => ({ ...prev, [target]: next.pending }))
+    if (next.slow !== undefined) setSlow((prev) => ({ ...prev, [target]: next.slow }))
+    if ('error' in next) setErrors((prev) => ({ ...prev, [target]: next.error }))
+  }, [])
+
+  const refreshList = useCallback(async () => {
+    try {
+      const value = await listConversations()
+      setConversations(value.items)
+    } catch (error) {
+      setRailError(error instanceof ApiError ? error.message : '会话列表读取失败')
+    }
+  }, [])
+
+  const openConversation = useCallback(async (id: string) => {
+    const detail = await getConversation(id)
+    const next = emptyThreads()
+    for (const message of detail.messages) {
+      if (isMode(message.mode)) next[message.mode].push(message)
+    }
+    setThreads(next)
+    setConversationId(id)
+    setActiveCite(null)
+  }, [])
+
+  const startNewConversation = useCallback(() => {
+    setConversationId(null)
+    setThreads(emptyThreads())
+    setActiveCite(null)
+    setInput('')
   }, [])
 
   const send = useCallback(
@@ -192,42 +228,51 @@ export default function Console() {
       abortRefs.current[target] = controller
       const nonce = (nonceRef.current[target] ?? 0) + 1
       nonceRef.current[target] = nonce
-
-      // 只有这一路还在等，才轮得到它更新界面：切到别的选项卡不打断它
       const alive = () => nonceRef.current[target] === nonce
       const slowTimer = window.setTimeout(() => {
         if (alive()) patch(target, { slow: true })
       }, 2500)
 
       setInput('')
-      setActiveCite(null)
-      patch(target, { question, answer: null, error: null, busy: true, slow: false })
+      patch(target, { pending: question, error: undefined, busy: true, slow: false })
 
       try {
-        const response = await ask(question, target, controller.signal)
+        const response = await ask(question, target, {
+          conversationId,
+          signal: controller.signal,
+        })
         if (!alive()) return
-        patch(target, { answer: response, busy: false, slow: false })
-        setHistory(pushHistory({ q: question, mode: target, at: Date.now() }))
+        const nextId = response.conversation_id ?? conversationId
+        if (nextId) {
+          // 以服务端为准重新拉取：消息 id、改写后的问题、证据都在那边
+          await openConversation(nextId)
+        }
+        void refreshList()
       } catch (caught) {
         if (!alive()) return
         const apiError = caught instanceof ApiError ? caught : new ApiError('请求失败', 'unknown', 0)
         if (apiError.code === 'aborted') return
         if (apiError.httpStatus === 401) {
-          // 会话过期：交给守卫重新登录，不要在这里显示"失败"
           setSession(null)
           navigate(`/login?next=${encodeURIComponent('/chat')}`, { replace: true })
           return
         }
-        patch(target, { busy: false, slow: false, error: apiError.message })
+        patch(target, { error: apiError.message })
       } finally {
         window.clearTimeout(slowTimer)
+        if (alive()) patch(target, { busy: false, slow: false })
         if (abortRefs.current[target] === controller) delete abortRefs.current[target]
       }
     },
-    [navigate, patch, setSession],
+    [conversationId, navigate, openConversation, patch, refreshList, setSession],
   )
 
-  // 工具模式已下线：老链接带着 ?mode=agent 时把地址改回可用模式，别让地址栏和界面对不上
+  // 首屏拉一次会话列表
+  useEffect(() => {
+    void refreshList()
+  }, [refreshList])
+
+  // 工具模式已下线过一阵：老链接带着 ?mode=agent 之类的值时要纠正
   useEffect(() => {
     const raw = params.get('mode')
     if (raw && !isMode(raw)) {
@@ -237,7 +282,7 @@ export default function Console() {
     }
   }, [params, setParams])
 
-  // 从 Landing 带过来的问题：自动发送一次，随后清掉 q 参数避免刷新重复提问
+  // 从 Landing 带过来的问题：新建会话后自动发送一次
   const autoSentRef = useRef(false)
   useEffect(() => {
     const incoming = params.get('q')
@@ -257,66 +302,86 @@ export default function Console() {
     setParams(search, { replace: true })
   }
 
-  /** 点正文里的 [n]：高亮右栏对应条目并滚到可见位置。 */
+  const tryOpen = async (id: string) => {
+    setRailError(null)
+    try {
+      await openConversation(id)
+    } catch (error) {
+      setRailError(error instanceof ApiError ? error.message : '会话读取失败')
+    }
+  }
+
+  const rename = async (item: ConversationItem) => {
+    const title = window.prompt('会话名称', item.title)
+    if (!title || !title.trim()) return
+    try {
+      await renameConversation(item.id, title.trim())
+      await refreshList()
+    } catch (error) {
+      setRailError(error instanceof ApiError ? error.message : '重命名失败')
+    }
+  }
+
+  const remove = async (item: ConversationItem) => {
+    if (!window.confirm(`删除会话「${item.title}」？消息会一起删除。`)) return
+    try {
+      await deleteConversation(item.id)
+      if (conversationId === item.id) startNewConversation()
+      await refreshList()
+    } catch (error) {
+      setRailError(error instanceof ApiError ? error.message : '删除失败')
+    }
+  }
+
+  const messages = threads[mode]
+  const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant') ?? null
+  const isBusy = Boolean(busy[mode])
+  const error = errors[mode]
+  const guide = MODE_GUIDES[mode]
+  const activeGroup = PROMPT_GROUPS.find((item) => item.id === group) ?? PROMPT_GROUPS[0]
+  const evidence = lastAssistant?.evidence ?? []
+  const graphEvidence = evidence.filter((item) => stageOf(item) === 'graph')
+  const docEvidence = evidence.filter((item) => stageOf(item) === 'rag')
+
   const focusEvidence = (n: number) => {
     setActiveCite(n)
     const target = document.getElementById(`ev-${n}`)
     target?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }
 
-  const active = slots[mode]
-  const guide = MODE_GUIDES[mode]
-  const activeGroup = PROMPT_GROUPS.find((item) => item.id === group) ?? PROMPT_GROUPS[0]
-  const evidence = active.answer?.evidence ?? []
-  const graphEvidence = evidence.filter((item) => stageOf(item) === 'graph')
-  const docEvidence = evidence.filter((item) => stageOf(item) === 'rag')
-  const timingTotal = active.answer
-    ? TIMING_ORDER.reduce((sum, key) => sum + (active.answer!.meta.timings[key] ?? 0), 0)
-    : 0
-
   return (
     <div className={styles.page}>
-      {/* 左：历史 */}
+      {/* 左：会话 */}
       <aside className={styles.rail}>
+        <button type="button" className={styles.newChat} onClick={startNewConversation}>
+          + 新建对话
+        </button>
         <div className={styles.railHead}>
-          <span>最近提问</span>
-          <button
-            type="button"
-            className={styles.railClear}
-            onClick={() => {
-              clearHistory()
-              setHistory([])
-            }}
-          >
-            清空
+          <span>会话</span>
+          <button type="button" className={styles.railClear} onClick={() => void refreshList()}>
+            刷新
           </button>
         </div>
-        {groupByDay(history).map((day) => (
-          <div key={day.label} className={styles.railGroup}>
-            <p className={styles.railLabel}>{day.label}</p>
-            {day.items.map((entry) => (
-              <button
-                key={`${entry.q}-${entry.at}`}
-                type="button"
-                className={styles.railItem}
-                onClick={() => {
-                  const target = isMode(entry.mode) ? entry.mode : START_MODE
-                  setInput(entry.q)
-                  if (target !== mode) {
-                    const search = new URLSearchParams(params)
-                    search.set('mode', target)
-                    setParams(search, { replace: true })
-                  }
-                  void send(entry.q, target)
-                }}
-              >
-                <span className={styles.railQ}>{entry.q}</span>
-                <span className={styles.railMode}>{modeLabel(entry.mode)}</span>
+        {railError && <p className={styles.railError}>{railError}</p>}
+        {conversations.map((item) => (
+          <div key={item.id} className={styles.convRow} data-active={item.id === conversationId}>
+            <button type="button" className={styles.convItem} onClick={() => void tryOpen(item.id)}>
+              <span className={styles.convTitle}>{item.title}</span>
+              <span className={styles.convMeta}>
+                {item.message_count} 条 · {shortTime(item.updated_at)}
+              </span>
+            </button>
+            <span className={styles.convActions}>
+              <button type="button" className={styles.convAction} title="重命名" onClick={() => void rename(item)}>
+                ✎
               </button>
-            ))}
+              <button type="button" className={styles.convAction} title="删除" onClick={() => void remove(item)}>
+                ×
+              </button>
+            </span>
           </div>
         ))}
-        {history.length === 0 && <p className={styles.railEmpty}>还没有提问记录。</p>}
+        {conversations.length === 0 && <p className={styles.railEmpty}>还没有会话，直接提问就会新建一个。</p>}
       </aside>
 
       {/* 中：问答 */}
@@ -326,7 +391,7 @@ export default function Console() {
             <Link to="/" className={styles.homeLink}>
               大健康 AI 智能问述平台
             </Link>
-            <span className={styles.statusDot} data-state={active.busy ? 'busy' : 'idle'} aria-hidden="true" />
+            <span className={styles.statusDot} data-state={isBusy ? 'busy' : 'idle'} aria-hidden="true" />
           </div>
           <div className={styles.modeBar} role="group" aria-label="回答模式">
             {MODES.map((item) => (
@@ -336,7 +401,7 @@ export default function Console() {
                 aria-pressed={mode === item}
                 className={styles.modeTab}
                 data-active={mode === item}
-                data-has-answer={Boolean(slots[item].answer)}
+                data-has-answer={threads[item].length > 0}
                 onClick={() => switchMode(item)}
                 title={MODE_GUIDES[item].title}
               >
@@ -361,8 +426,7 @@ export default function Console() {
         </header>
 
         <div className={styles.thread}>
-          {/* 空态：讲清楚这个模式在做什么，而不是只留一个输入框 */}
-          {!active.answer && !active.busy && !active.error && (
+          {messages.length === 0 && !isBusy && !error && (
             <section className={styles.guide}>
               <p className={styles.guideKicker}>{MODE_ALIAS[mode]}模式</p>
               <h1 className={styles.guideTitle}>{guide.title}</h1>
@@ -380,94 +444,77 @@ export default function Console() {
             </section>
           )}
 
-          {active.busy && (
+          {messages.map((message) =>
+            message.role === 'user' ? (
+              <div key={`q-${message.id}`} className={styles.userRow}>
+                <p className={styles.userText}>{message.text}</p>
+              </div>
+            ) : (
+              <article
+                key={`a-${message.id}`}
+                className={styles.card}
+                data-status={message.status ?? 'ok'}
+              >
+                <div className={styles.cardHead}>
+                  <span className={styles.tag} data-kind="mode">
+                    {modeLabel(message.mode)}
+                  </span>
+                  {message.status && STATUS_LABELS[message.status] && (
+                    <span className={styles.tag} data-kind={`status-${message.status}`}>
+                      {STATUS_LABELS[message.status]}
+                    </span>
+                  )}
+                  <span className={`${styles.elapsed} tnum`}>{message.elapsed_ms} ms</span>
+                </div>
+
+                <p className={styles.answerText}>
+                  {renderAnswer(
+                    message.text,
+                    message.id === lastAssistant?.id ? focusEvidence : null,
+                    `a${message.id}`,
+                  )}
+                </p>
+
+                {message.resolved_question && (
+                  <p className={styles.resolved}>理解成：{message.resolved_question}</p>
+                )}
+
+                {message.notes.length > 0 && (
+                  <ul className={styles.notes}>
+                    {message.notes.map((note) => (
+                      <li key={note}>{note}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {message.mode === 'agent' && <ToolTrace trace={message.agent_trace} />}
+              </article>
+            ),
+          )}
+
+          {isBusy && (
             <div className={styles.pending}>
-              <p className={styles.pendingQ}>{active.question}</p>
+              <p className={styles.pendingQ}>{pending[mode]}</p>
               <p className={styles.pendingHint}>
                 {LOADING_HINT[mode]}
-                {active.slow ? '——首次会加载本地模型，可能需要二十秒' : ''}
+                {slow[mode] ? '——首次会加载本地模型，可能需要二十秒' : ''}
               </p>
               <div className={styles.skeleton} />
               <div className={styles.skeleton} />
             </div>
           )}
 
-          {active.error && !active.busy && (
+          {error && !isBusy && (
             <div className={styles.errorBox} role="alert">
-              <p>{active.error}</p>
-              <button type="button" onClick={() => void send(active.question, mode)}>
+              <p>{error}</p>
+              <button type="button" onClick={() => void send(pending[mode] ?? '', mode)}>
                 重试
               </button>
             </div>
           )}
-
-          {active.answer && !active.busy && (
-            <article className={styles.card} data-status={active.answer.status}>
-              {active.question && <p className={styles.askedQ}>{active.question}</p>}
-              <div className={styles.cardHead}>
-                <span className={styles.tag} data-kind="mode">
-                  {modeLabel(active.answer.meta.mode)}
-                </span>
-                {/* 模式与实际路径一致时只显示一个标签，避免出现「双路 双路」 */}
-                {active.answer.meta.route && active.answer.meta.route !== active.answer.meta.mode && (
-                  <span className={styles.tag} data-kind="route">
-                    {ROUTE_LABELS[active.answer.meta.route]}
-                  </span>
-                )}
-                {active.answer.meta.degraded && (
-                  <span className={styles.tag} data-kind="degraded">
-                    服务降级
-                  </span>
-                )}
-                {STATUS_LABELS[active.answer.status] && (
-                  <span className={styles.tag} data-kind={`status-${active.answer.status}`}>
-                    {STATUS_LABELS[active.answer.status]}
-                  </span>
-                )}
-                <span className={`${styles.elapsed} tnum`}>
-                  {active.answer.meta.cached ? '缓存命中' : `${active.answer.meta.elapsed_ms} ms`}
-                </span>
-              </div>
-
-              {active.answer.meta.mode &&
-                active.answer.meta.route &&
-                active.answer.meta.mode !== 'auto' &&
-                active.answer.meta.mode !== active.answer.meta.route && (
-                  <p className={styles.mismatch}>
-                    选择了「{modeLabel(active.answer.meta.mode)}」，实际走的是「
-                    {ROUTE_LABELS[active.answer.meta.route]}」。
-                  </p>
-                )}
-
-              <p className={styles.answerText}>{renderAnswer(active.answer.answer, focusEvidence)}</p>
-
-              {active.answer.meta.notes.length > 0 && (
-                <ul className={styles.notes}>
-                  {active.answer.meta.notes.map((note) => (
-                    <li key={note}>{note}</li>
-                  ))}
-                </ul>
-              )}
-
-              {timingTotal > 0 && (
-                <div className={styles.timings} aria-label="各阶段耗时">
-                  {TIMING_ORDER.filter((key) => (active.answer!.meta.timings[key] ?? 0) > 0).map((key) => (
-                    <span key={key} className={styles.timingChip}>
-                      {key} <span className="tnum">{active.answer!.meta.timings[key]}ms</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {active.answer.meta.mode === 'agent' && <ToolTrace trace={active.answer.meta.agent_trace} />}
-
-              {active.answer.disclaimer && <p className={styles.disclaimer}>{active.answer.disclaimer}</p>}
-            </article>
-          )}
         </div>
 
         <footer className={styles.composer}>
-          {/* 参考问题常驻：问完一个问题，下一句往往就在这些反问里 */}
           <div className={styles.prompts} aria-label="参考问题">
             <div className={styles.promptGroups}>
               <span className={styles.promptLabel}>参考问题</span>
@@ -526,8 +573,8 @@ export default function Console() {
                 {[...input].length}/{MAX_CHARS}
               </span>
               <span className={styles.timeoutHint}>超时上限 {(TIMEOUT_MS[mode] / 1000).toFixed(0)}s</span>
-              <button type="submit" className={styles.send} disabled={active.busy || !input.trim()}>
-                {active.busy ? '查证中' : '发送'}
+              <button type="submit" className={styles.send} disabled={isBusy || !input.trim()}>
+                {isBusy ? '查证中' : '发送'}
               </button>
             </div>
           </form>
@@ -539,7 +586,7 @@ export default function Console() {
         <p className={styles.evidenceHead}>依据</p>
         {evidence.length === 0 ? (
           <p className={styles.evidenceEmpty}>
-            {active.answer ? '这一问没有可展示的依据。' : '提问后，这里会列出命中的图谱关系与文献出处。'}
+            {lastAssistant ? '这一问没有可展示的依据。' : '提问后，这里会列出命中的图谱关系与文献出处。'}
           </p>
         ) : (
           <>
@@ -568,7 +615,6 @@ export default function Console() {
                     <span className={styles.evidenceTitle}>
                       {item.detail ?? `[${index + 1}]`} {prettyTitle(item.title)}
                     </span>
-                    {/* 出处与标题相同时不重复显示 */}
                     {item.source && prettyTitle(item.source) !== prettyTitle(item.title) && (
                       <span className={styles.evidenceDetail}>{prettyTitle(item.source)}</span>
                     )}

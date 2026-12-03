@@ -50,6 +50,44 @@ export interface ChatResponse {
   evidence: EvidenceItem[]
   disclaimer: string | null
   meta: ChatMeta
+  /** 本次问答所属会话；不带 conversation_id 调用时由服务端新建。 */
+  conversation_id?: string | null
+  /** 写入会话的那条回答消息 id。 */
+  message_id?: number | null
+  /** 有上文时改写后的问题（代词与省略已被消解）。 */
+  resolved_question?: string | null
+}
+
+/** 会话里的一条消息（一问一答各一条）。 */
+export interface ConversationMessage {
+  id: number
+  mode: string
+  role: 'user' | 'assistant'
+  text: string
+  status: ChatStatus | null
+  resolved_question: string | null
+  evidence: EvidenceItem[]
+  notes: string[]
+  agent_trace: AgentTraceItem[]
+  elapsed_ms: number
+  created_at: string
+}
+
+/** 会话摘要（列表用）。 */
+export interface ConversationItem {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+  message_count: number
+}
+
+export interface ConversationDetail extends ConversationItem {
+  messages: ConversationMessage[]
+}
+
+export interface ConversationListResponse {
+  items: ConversationItem[]
 }
 
 export interface ErrorBody {

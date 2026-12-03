@@ -193,6 +193,7 @@ class ChatRequest(BaseModel):
     Attributes:
         question: 自然语言健康问题，1~500 字符。
         mode: 执行模式，缺省 auto 表示由服务端按意图自动路由。
+        conversation_id: 会话 id；不传则新建一个会话（兼容旧的单轮调用）。
     """
 
     question: str = Field(min_length=1, max_length=500, description="自然语言健康问题")
@@ -200,6 +201,7 @@ class ChatRequest(BaseModel):
         default="auto",
         description="执行模式：auto 自动路由 / rag 文献 / graph 图谱 / hybrid 双路 / agent 工具调用",
     )
+    conversation_id: str | None = Field(default=None, max_length=16, description="会话 id")
 
 
 class EvidenceItem(BaseModel):
@@ -274,6 +276,9 @@ class ChatResponse(BaseModel):
         evidence: 证据列表。
         disclaimer: 免责声明。
         meta: 元信息。
+        conversation_id: 本次问答所属会话。
+        message_id: 写入会话的那条回答消息 id。
+        resolved_question: 有上文时改写后的问题（已消解代词与省略）。
     """
 
     answer: str
@@ -282,6 +287,96 @@ class ChatResponse(BaseModel):
     evidence: list[EvidenceItem] = Field(default_factory=list)
     disclaimer: str | None = None
     meta: ChatMeta = Field(default_factory=ChatMeta)
+    conversation_id: str | None = None
+    message_id: int | None = None
+    resolved_question: str | None = None
+
+
+class ConversationCreate(BaseModel):
+    """新建会话请求。
+
+    Attributes:
+        title: 可选标题；不传时由首问生成。
+    """
+
+    title: str = Field(default="", max_length=40)
+
+
+class ConversationRename(BaseModel):
+    """重命名会话请求。
+
+    Attributes:
+        title: 新标题，1~40 字。
+    """
+
+    title: str = Field(min_length=1, max_length=40)
+
+
+class ConversationItem(BaseModel):
+    """会话摘要（列表用）。
+
+    Attributes:
+        id: 会话 id。
+        title: 标题。
+        created_at: 创建时间。
+        updated_at: 最近更新时间。
+        message_count: 消息条数（一问一答算两条）。
+    """
+
+    id: str
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int
+
+
+class ConversationListResponse(BaseModel):
+    """会话列表。
+
+    Attributes:
+        items: 按最近更新倒序的会话。
+    """
+
+    items: list[ConversationItem]
+
+
+class ConversationMessage(BaseModel):
+    """会话里的一条消息。
+
+    Attributes:
+        id: 消息 id。
+        mode: 该轮使用的模式。
+        role: user / assistant。
+        text: 正文。
+        status: 业务状态（仅 assistant）。
+        resolved_question: 改写后的问题（有上文时）。
+        evidence: 该轮证据（仅 assistant）。
+        notes: 说明列表。
+        elapsed_ms: 服务端耗时。
+        created_at: 写入时间。
+    """
+
+    id: int
+    mode: str
+    role: Literal["user", "assistant"]
+    text: str
+    status: str | None = None
+    resolved_question: str | None = None
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    agent_trace: list[TraceItem] = Field(default_factory=list)
+    elapsed_ms: int = 0
+    created_at: str
+
+
+class ConversationDetail(ConversationItem):
+    """会话详情：摘要 + 全部消息。
+
+    Attributes:
+        messages: 按写入顺序的消息列表（含所有模式线程）。
+    """
+
+    messages: list[ConversationMessage] = Field(default_factory=list)
 
 
 class QaRecordItem(BaseModel):

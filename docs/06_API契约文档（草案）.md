@@ -216,6 +216,11 @@
 | 13 | GET | `/v1/admin/records` | 问答记录 | 管理员 | **v3 新增** |
 | 14 | PATCH | `/v1/admin/records/{id}` | 标记已处理 | 管理员 | **v3 新增** |
 | 15 | DELETE | `/v1/admin/records` | 清空问答记录 | 管理员 | **v3 新增** |
+| 16 | POST | `/v1/conversations` | 新建会话 | 登录用户 | **v5 新增** |
+| 17 | GET | `/v1/conversations` | 会话列表 | 登录用户 | **v5 新增** |
+| 18 | GET | `/v1/conversations/{id}` | 会话详情（全部消息） | 登录用户 | **v5 新增** |
+| 19 | PATCH | `/v1/conversations/{id}` | 重命名 | 登录用户 | **v5 新增** |
+| 20 | DELETE | `/v1/conversations/{id}` | 删除会话与消息 | 登录用户 | **v5 新增** |
 
 另有 FastAPI 自动文档：`GET /docs`（Swagger UI）、`GET /openapi.json`。**不承诺**其稳定性，前端不得依赖。
 
@@ -601,6 +606,39 @@ v1 增加（可选，向后兼容）：
 
 每个响应都带 `X-Request-Id: <8 位十六进制>`。异常日志里同名字段即此值；前端报错时可把它显示出来，运维据此定位。
 
+### 4.13 会话与多轮上下文（v5 新增）
+
+**模型**：会话是容器，里面按模式分成四条线程；每条消息带 `mode`，同一会话里四个模式互不干扰。
+
+```json
+POST /v1/conversations {"title": "高血压用药"}
+→ 201 {"id": "a1b2c3d4", "title": "高血压用药", "created_at": "…", "updated_at": "…", "message_count": 0}
+```
+
+- `GET /v1/conversations` → `{"items": […]}`，按 `updated_at` 倒序，最多 50 条/人。
+- `GET /v1/conversations/{id}` → 摘要 + `messages`（全部线程，按写入顺序）；每条消息含
+  `mode / role / text / status / resolved_question / evidence / notes / agent_trace / elapsed_ms`。
+- **只允许本人访问**：别人的会话一律 404 `conversation_not_found`，不区分「不存在」与「不是你的」。
+- 新建超过每人上限时先回收最旧的**空会话**；仍超限返回 409 `too_many_conversations`。
+- 单会话消息上限 50 条（一问一答算两条），超出返回 409 `conversation_full`。
+
+**`POST /v1/chat` 的增量**：
+
+| 字段 | 位置 | 说明 |
+| --- | --- | --- |
+| `conversation_id` | 请求（可选） | 不传则新建一个会话，单轮行为与之前一致 |
+| `conversation_id` | 响应 | 本次问答所属会话 |
+| `message_id` | 响应 | 写入会话的那条回答消息 id |
+| `resolved_question` | 响应 | 有上文时改写后的问题；前端要显示「理解成：…」 |
+
+**上下文规则**：
+
+1. 取**同一模式线程**最近 3 轮（6 条消息）作为上文；
+2. 问题短于 12 字、或含「它 / 这个 / 还有 / 呢」这类承接词时，先让模型改写成独立问句，
+   **改写后的问题用于检索**（检索不看历史，只认问题原文）；
+3. 生成时把最近 3 轮作为【对话上文】拼进提示词；agent 模式直接把历史回填进 messages；
+4. **有上文时不读写回答缓存**——多轮答案依赖上文，缓存键覆盖不了整段对话。
+
 ---
 
 ## 5. 降级与状态矩阵
@@ -640,6 +678,7 @@ v1 增加（可选，向后兼容）：
 | v2 | 2026-12-03 | **破坏性变更**：`POST /v1/chat` 需要登录；`/v1/admin/*` 从静态口令改为管理员角色；新增 `/v1/auth/login|logout|me`、`/v1/admin/health|config|errors`；错误码新增 `unauthenticated` / `bad_credentials` / `forbidden` / `setting_not_editable` / `invalid_setting_value` / `auth_not_configured` | 所有调用方需先登录并携带 Cookie；`X-Admin-Token` 失效 |
 | v3 | 2026-12-03 | **破坏性变更**：`mode=agent` 返回 422（实现层保留）；管理员调用 `/v1/chat` 返回 403 `admin_no_chat`；`/v1/admin/config` 只展示且只接受 `hybrid_doc_top_k` 的在线修改。**增量**：`X-Request-Id`；`/v1/admin/health/deep`；`/v1/admin/records` 三个接口；`/v1/admin/errors` 增 `request_id`/`detail`/`mode`；重建状态增 `progress`/`error_detail`/`last_build` | 仍在用 `agent` 的调用方需改；其余向后兼容 |
 | v4 | 2026-12-03 | **恢复**：`mode=agent` 重新可用；`/v1/admin/config` 恢复展示 `agent_*` 三项（两项可改、一项只读）。**行为修正**：确定性回退的答案由 `ok` 改为 `degraded`，正文只保留前 3 条检索片段 | 相对 v3 是回滚式变更；前端恢复第四个选项卡 |
+| v5 | 2026-12-03 | **增量**：新增会话五个接口（`/v1/conversations`）；`POST /v1/chat` 增 `conversation_id` 入参，响应增 `conversation_id` / `message_id` / `resolved_question`；新增错误码 `conversation_not_found` / `conversation_full` / `too_many_conversations`。**行为变更**：带上文时不做回答缓存 | 不带 `conversation_id` 的旧调用仍然可用（服务端自动建会话） |
 
 ---
 

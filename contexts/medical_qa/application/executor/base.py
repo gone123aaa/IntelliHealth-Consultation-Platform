@@ -45,10 +45,12 @@ class ExecContext:
     Attributes:
         text: 用户原始问题（未归一化，保留原始标点供分类器统计多问句）。
         mode: 本次执行模式，显式模式下必不为 AUTO。
+        history: 同一线程里之前的对话轮次，`(role, text)`，按时间正序；单轮时为空。
     """
 
     text: str
     mode: Mode
+    history: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(slots=True)
