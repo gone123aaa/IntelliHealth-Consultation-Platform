@@ -320,6 +320,16 @@ class ConversationRename(BaseModel):
     title: str = Field(min_length=1, max_length=40)
 
 
+class ConversationClearResult(BaseModel):
+    """清空会话的结果。
+
+    Attributes:
+        deleted: 被删除的会话条数。
+    """
+
+    deleted: int
+
+
 class ConversationItem(BaseModel):
     """会话摘要（列表用）。
 
@@ -329,6 +339,8 @@ class ConversationItem(BaseModel):
         created_at: 创建时间。
         updated_at: 最近更新时间。
         message_count: 消息条数（一问一答算两条）。
+        mode: 会话的检索方式（由首问锁定）。老会话没有该列，服务端按首条消息现算；
+            连消息都没有的空会话为空。
     """
 
     id: str
@@ -336,6 +348,7 @@ class ConversationItem(BaseModel):
     created_at: str
     updated_at: str
     message_count: int
+    mode: str | None = None
 
 
 class ConversationListResponse(BaseModel):

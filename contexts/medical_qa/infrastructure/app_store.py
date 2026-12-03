@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS conversation (
     title TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    message_count INTEGER NOT NULL DEFAULT 0
+    message_count INTEGER NOT NULL DEFAULT 0,
+    -- 会话的检索方式：由首问决定，之后不许再变（老库这一列为 NULL，读取时按首条消息现算）
+    mode TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_conversation_user ON conversation(username, updated_at DESC);
 
@@ -98,6 +100,13 @@ CREATE TABLE IF NOT EXISTS message (
 );
 CREATE INDEX IF NOT EXISTS idx_message_thread ON message(conversation_id, mode, id);
 """
+
+# 会话的检索方式：新库直接读 `conversation.mode`；老库该列为 NULL，按首条消息现算。
+# 「首条」而非「最后一条」——会话锁定的是它一开始被问的那个模式。
+_CONVERSATION_MODE_SQL = (
+    "COALESCE(c.mode,"
+    " (SELECT m.mode FROM message m WHERE m.conversation_id = c.id ORDER BY m.id ASC LIMIT 1))"
+)
 
 # 允许在线修改的配置项白名单：这些值在每次请求时被读取，改完即生效。
 EDITABLE_SETTINGS: dict[str, type] = {
@@ -185,6 +194,8 @@ class AppStore:
         qa_additions = {"graph_path": "TEXT", "gate": "TEXT"}
         # 消息也要能回显图谱轨迹与生成的查询：老库靠这里补列
         message_additions = {"graph_path": "TEXT", "gate": "TEXT", "cypher": "TEXT"}
+        # 会话的检索方式：只补列，不回填。老会话留 NULL，读取时按首条消息现算
+        conversation_additions = {"mode": "TEXT"}
         with self._lock, self._connect() as conn:
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(error_event)")}
             for column, ddl in additions.items():
@@ -200,6 +211,10 @@ class AppStore:
             for column, ddl in message_additions.items():
                 if column not in msg_existing:
                     conn.execute(f"ALTER TABLE message ADD COLUMN {column} {ddl}")
+            conv_existing = {row["name"] for row in conn.execute("PRAGMA table_info(conversation)")}
+            for column, ddl in conversation_additions.items():
+                if column not in conv_existing:
+                    conn.execute(f"ALTER TABLE conversation ADD COLUMN {column} {ddl}")
 
     def _prune(self, conn: sqlite3.Connection, table: str) -> None:
         """只保留表中 id 最大的 `_KEEP_ROWS` 行。
@@ -472,7 +487,14 @@ class AppStore:
         return int(row["total"]) if row else 0
 
     # --- 会话 ---
-    def create_conversation(self, *, username: str, title: str, max_per_user: int) -> dict[str, Any] | None:
+    def create_conversation(
+        self,
+        *,
+        username: str,
+        title: str,
+        max_per_user: int,
+        mode: str | None = None,
+    ) -> dict[str, Any] | None:
         """新建一个会话。
 
         超过每人上限时，先回收最旧的「空会话」；仍然超限则拒绝。
@@ -481,6 +503,7 @@ class AppStore:
             username: 归属人。
             title: 标题（首问前若干字）。
             max_per_user: 每人会话数上限。
+            mode: 会话的检索方式；为空表示尚未确定（等首问锁定）。
 
         Returns:
             会话字典；超过上限且没有空会话可回收时返回 None。
@@ -504,9 +527,9 @@ class AppStore:
             conv_id = uuid.uuid4().hex[:8]
             now = _now()
             conn.execute(
-                "INSERT INTO conversation (id, username, title, created_at, updated_at, message_count)"
-                " VALUES (?, ?, ?, ?, ?, 0)",
-                (conv_id, username, title[:40], now, now),
+                "INSERT INTO conversation (id, username, title, created_at, updated_at, message_count, mode)"
+                " VALUES (?, ?, ?, ?, ?, 0, ?)",
+                (conv_id, username, title[:40], now, now, mode),
             )
         return {
             "id": conv_id,
@@ -514,7 +537,26 @@ class AppStore:
             "created_at": now,
             "updated_at": now,
             "message_count": 0,
+            "mode": mode,
         }
+
+    def set_conversation_mode(self, conversation_id: str, username: str, mode: str) -> bool:
+        """给「还没有消息」的会话锁定检索方式。
+
+        Args:
+            conversation_id: 会话 id。
+            username: 归属人。
+            mode: 要锁定的模式。
+
+        Returns:
+            True 表示写入成功且该会话此前没有模式。
+        """
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation SET mode = ? WHERE id = ? AND username = ? AND mode IS NULL",
+                (mode, conversation_id, username),
+            )
+            return cursor.rowcount > 0
 
     def list_conversations(self, username: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """列出某人的会话，按最近更新倒序。
@@ -524,12 +566,14 @@ class AppStore:
             limit: 最多返回条数。
 
         Returns:
-            会话字典列表。
+            会话字典列表；`mode` 对老会话按首条消息现算。
         """
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, title, created_at, updated_at, message_count FROM conversation"
-                " WHERE username = ? ORDER BY updated_at DESC, id DESC LIMIT ?",
+                f"SELECT c.id, c.title, c.created_at, c.updated_at, c.message_count,"
+                f" {_CONVERSATION_MODE_SQL} AS mode"
+                " FROM conversation c WHERE c.username = ?"
+                " ORDER BY c.updated_at DESC, c.id DESC LIMIT ?",
                 (username, max(1, min(int(limit), 100))),
             ).fetchall()
         return [dict(row) for row in rows]
@@ -542,12 +586,13 @@ class AppStore:
             username: 归属人（必须匹配）。
 
         Returns:
-            会话字典；不存在或不属于该用户时返回 None。
+            会话字典；不存在或不属于该用户时返回 None。`mode` 对老会话按首条消息现算。
         """
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, title, created_at, updated_at, message_count FROM conversation"
-                " WHERE id = ? AND username = ?",
+                f"SELECT c.id, c.title, c.created_at, c.updated_at, c.message_count,"
+                f" {_CONVERSATION_MODE_SQL} AS mode"
+                " FROM conversation c WHERE c.id = ? AND c.username = ?",
                 (conversation_id, username),
             ).fetchone()
         return dict(row) if row else None
@@ -569,6 +614,26 @@ class AppStore:
                 (title[:40], _now(), conversation_id, username),
             )
             return cursor.rowcount > 0
+
+    def clear_conversations(self, username: str) -> int:
+        """清空某人全部会话及其消息。
+
+        Args:
+            username: 归属人。
+
+        Returns:
+            被删除的会话条数。
+        """
+        with self._lock, self._connect() as conn:
+            ids = [
+                row["id"]
+                for row in conn.execute("SELECT id FROM conversation WHERE username = ?", (username,))
+            ]
+            if not ids:
+                return 0
+            conn.executemany("DELETE FROM message WHERE conversation_id = ?", [(item,) for item in ids])
+            conn.execute("DELETE FROM conversation WHERE username = ?", (username,))
+        return len(ids)
 
     def delete_conversation(self, conversation_id: str, username: str) -> bool:
         """删除会话及其全部消息。

@@ -37,6 +37,7 @@ from contexts.medical_qa.interfaces.schema import (
     ConfigItem,
     ConfigPatch,
     ConfigResponse,
+    ConversationClearResult,
     ConversationCreate,
     ConversationDetail,
     ConversationItem,
@@ -309,6 +310,15 @@ def create_app(container: Container | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="conversation_not_found")
         return ConversationItem(**conversation)
 
+    @app.delete("/v1/conversations", response_model=ConversationClearResult, tags=["conversation"])
+    def clear_conversations(user: Session = Depends(current_user)) -> ConversationClearResult:
+        """清空当前账号的全部会话及其消息。
+
+        Returns:
+            删除的会话条数；`qa_record`（管理员问答记录）不受影响。
+        """
+        return ConversationClearResult(deleted=store.clear_conversations(user.username))
+
     @app.delete("/v1/conversations/{conversation_id}", status_code=204, tags=["conversation"])
     def delete_conversation(
         conversation_id: str,
@@ -384,12 +394,19 @@ def create_app(container: Container | None = None) -> FastAPI:
             conversation = store.get_conversation(payload.conversation_id, user.username)
             if conversation is None:
                 raise HTTPException(status_code=404, detail="conversation_not_found")
+            # 一个会话只有一种检索方式：由首问锁定，之后换模式提问必须新建会话
+            if conversation["mode"] is None and conversation["message_count"] == 0:
+                store.set_conversation_mode(conversation["id"], user.username, payload.mode)
+                conversation["mode"] = payload.mode
+            elif conversation["mode"] != payload.mode:
+                raise HTTPException(status_code=409, detail="conversation_mode_mismatch")
         else:
             # 兼容旧调用：不带会话 id 就开一个新会话，单轮行为与之前一致
             conversation = store.create_conversation(
                 username=user.username,
                 title=_title_from(payload.question),
                 max_per_user=settings.conversation_max_per_user,
+                mode=payload.mode,
             )
             if conversation is None:
                 raise HTTPException(status_code=409, detail="too_many_conversations")
@@ -717,6 +734,10 @@ def create_app(container: Container | None = None) -> FastAPI:
             "conversation_not_found": ("conversation_not_found", "会话不存在，或不属于当前账号。"),
             "conversation_full": ("conversation_full", "这个会话的消息已达上限，请新建会话。"),
             "too_many_conversations": ("too_many_conversations", "会话数量已达上限，请先删除一些会话。"),
+            "conversation_mode_mismatch": (
+                "conversation_mode_mismatch",
+                "这个会话用的是另一种检索方式，换方式请新建会话。",
+            ),
         }.get(str(exc.detail))
         if business is not None:
             code, message = business
