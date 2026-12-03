@@ -102,6 +102,8 @@ EDITABLE_SETTINGS: dict[str, type] = {
     "agent_max_steps": int,
     "hybrid_doc_top_k": int,
     "retrieval_min_score": float,
+    # 图谱资格门槛：0 关 / 1 影子 / 2 开。灰度期允许在线切换。
+    "graph_recall_gate": int,
 }
 
 
@@ -177,12 +179,18 @@ class AppStore:
         所以只能读 `PRAGMA table_info` 后逐列 `ALTER TABLE`。
         """
         additions = {"request_id": "TEXT", "detail": "TEXT", "mode": "TEXT"}
+        qa_additions = {"graph_path": "TEXT", "gate": "TEXT"}
         with self._lock, self._connect() as conn:
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(error_event)")}
             for column, ddl in additions.items():
                 if column not in existing:
                     # 列名与类型都是本模块的常量，不来自外部输入
                     conn.execute(f"ALTER TABLE error_event ADD COLUMN {column} {ddl}")
+            # 问答记录同样要能补列：图谱路径与资格判定是后加的观测字段
+            qa_existing = {row["name"] for row in conn.execute("PRAGMA table_info(qa_record)")}
+            for column, ddl in qa_additions.items():
+                if column not in qa_existing:
+                    conn.execute(f"ALTER TABLE qa_record ADD COLUMN {column} {ddl}")
 
     def _prune(self, conn: sqlite3.Connection, table: str) -> None:
         """只保留表中 id 最大的 `_KEEP_ROWS` 行。
@@ -286,6 +294,8 @@ class AppStore:
         cached: bool,
         question: str,
         answer: str,
+        graph_path: str | None = None,
+        gate: str | None = None,
     ) -> None:
         """写入一条问答记录，并只保留最近 500 条。
 
@@ -304,14 +314,17 @@ class AppStore:
             cached: 是否命中缓存。
             question: 用户问题原文，写入前截断到 500 字符。
             answer: 回答正文，写入前截断到 2000 字符。
+            graph_path: 图谱回答走的路（template / nl2cypher / none）。
+            gate: 图谱资格判定结论（灰度期含 shadow: 前缀）。
         """
         try:
             with self._lock, self._connect() as conn:
                 conn.execute(
                     "INSERT INTO qa_record"
                     " (ts, username, role, mode, route, status, intent, elapsed_ms,"
-                    "  evidence_count, degraded, cached, question, answer, handled)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "  evidence_count, degraded, cached, question, answer, handled,"
+                    "  graph_path, gate)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                     (
                         _now(),
                         username,
@@ -326,6 +339,8 @@ class AppStore:
                         int(cached),
                         question[:500],
                         answer[:2000],
+                        graph_path,
+                        gate,
                     ),
                 )
                 self._prune(conn, "qa_record")
@@ -352,7 +367,8 @@ class AppStore:
         """
         sql = (
             "SELECT id, ts, username, role, mode, route, status, intent, elapsed_ms,"
-            " evidence_count, degraded, cached, question, answer, handled FROM qa_record"
+            " evidence_count, degraded, cached, question, answer, handled,"
+            " graph_path, gate FROM qa_record"
         )
         where: list[str] = []
         params: list[Any] = []

@@ -253,6 +253,8 @@ class ChatMeta(BaseModel):
         cached: 是否命中缓存。
         elapsed_ms: 服务端耗时。
         degraded: 是否发生降级。
+        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱模式为空。
+        gate: 图谱资格判定结论；影子模式下被拦的问题以 shadow: 前缀出现。
     """
 
     intent: str | None = None
@@ -264,6 +266,8 @@ class ChatMeta(BaseModel):
     cached: bool = False
     elapsed_ms: int = 0
     degraded: bool = False
+    graph_path: str | None = None
+    gate: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -398,6 +402,8 @@ class QaRecordItem(BaseModel):
         question: 用户问题原文（最多 500 字符）。
         answer: 回答正文（最多 2000 字符）。
         handled: 管理员是否已处理（不再出现在待改进列表）。
+        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱模式为空。
+        gate: 图谱资格判定结论。
     """
 
     id: int
@@ -415,6 +421,8 @@ class QaRecordItem(BaseModel):
     question: str
     answer: str
     handled: bool = False
+    graph_path: str | None = None
+    gate: str | None = None
 
 
 class QaRecordListResponse(BaseModel):

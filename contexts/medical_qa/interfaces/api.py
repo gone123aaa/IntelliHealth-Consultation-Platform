@@ -409,6 +409,8 @@ def create_app(container: Container | None = None) -> FastAPI:
                 cached=answer.cached,
                 question=payload.question,
                 answer=answer.text,
+                graph_path=answer.graph_path,
+                gate=answer.gate,
             )
         except Exception:
             logger.warning("failed to record qa", exc_info=True)
@@ -484,6 +486,8 @@ def create_app(container: Container | None = None) -> FastAPI:
                 cached=answer.cached,
                 elapsed_ms=answer.elapsed_ms,
                 degraded=answer.degraded,
+                graph_path=answer.graph_path,
+                gate=answer.gate,
             ),
             conversation_id=conversation["id"],
             message_id=message_id,
@@ -499,6 +503,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         "agent_max_tool_calls",
         "retrieval_min_score",
         "graph_topk",
+        "graph_recall_gate",
         "final_topk",
         "auto_strategy",
         "llm_model",

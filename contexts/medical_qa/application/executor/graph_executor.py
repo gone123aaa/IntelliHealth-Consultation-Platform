@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field, replace
-from typing import Protocol
+from typing import Protocol, Sequence
 
 from contexts.medical_qa.application.executor.base import ExecContext, LinkerLike
 from contexts.medical_qa.domain.errors import (
@@ -33,6 +33,12 @@ from contexts.medical_qa.domain.errors import (
 )
 from contexts.medical_qa.domain.graph.cypher import build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer
+from contexts.medical_qa.domain.graph.gate import (
+    REASON_RESULT_NOT_ANCHORED,
+    GateDecision,
+    build_anchor_probe,
+    decide,
+)
 from contexts.medical_qa.domain.graph.summarize import summarize_or_truncate
 from contexts.medical_qa.domain.graph.verification import verify_schema
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
@@ -41,6 +47,7 @@ from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
+    Entity,
     Evidence,
     EvidenceKind,
     GraphQuery,
@@ -57,6 +64,9 @@ logger = logging.getLogger(__name__)
 INSUFFICIENT_TEXT = "知识图谱中没有找到与该问题直接相关的信息。"
 FAILED_TEXT = "知识图谱暂时不可用，请稍后再试。"
 NL2CYPHER_FAILED_TEXT = "未能构造出有效的图谱查询，请换一种问法。"
+# 资格门槛拦下时给用户的话：承认边界，并指一条能继续走的路
+GATE_BLOCKED_TEXT = "知识图谱中没有与这个问题直接对应的关系，建议换到「双路」或「文献」查看。"
+ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
 _DRUG_INTENTS = (Intent.DISEASE_DRUG, Intent.DRUG_DISEASE)
@@ -74,6 +84,8 @@ class GraphSegment:
         status: 本段自身的结论状态。
         intent: 主意图值。
         failed: 图谱不可用（hybrid 据此决定是否退单路）。
+        path: 本段走的路（template / nl2cypher / none），写入 meta 供统计。
+        gate: 资格判定结果（允许原因、拦截原因或 shadow: 前缀），被拦时非空。
     """
 
     text: str = ""
@@ -83,6 +95,8 @@ class GraphSegment:
     status: AnswerStatus = AnswerStatus.INSUFFICIENT
     intent: str | None = None
     failed: bool = False
+    path: str = "none"
+    gate: str | None = None
 
 
 class SegmenterLike(Protocol):
@@ -130,6 +144,7 @@ class GraphExecutor:
         _max_hops: 规则跳数上限。
         _allow_nl2cypher: 是否允许 NL2Cypher 兜底。
         _max_retry: 生成失败后的重试次数。
+        _gate_mode: 资格门槛模式，0=关（旧行为）、1=影子（只记录不拦）、2=开（拦截）。
     """
 
     def __init__(
@@ -145,6 +160,7 @@ class GraphExecutor:
         max_hops: int = 4,
         allow_nl2cypher: bool = True,
         max_retry: int = 1,
+        gate_mode: int = 1,
     ) -> None:
         """装配执行器依赖。
 
@@ -159,6 +175,7 @@ class GraphExecutor:
             max_hops: 规则跳数上限。
             allow_nl2cypher: 是否启用兜底。
             max_retry: 生成失败后的重试次数，内部会夹到 0~1。
+            gate_mode: 资格门槛模式，0 关 / 1 影子 / 2 开；默认影子，先观察再拦。
         """
         self._linker = linker
         self._classifier = classifier
@@ -170,6 +187,16 @@ class GraphExecutor:
         self._max_hops = max_hops
         self._allow_nl2cypher = allow_nl2cypher and nl2cypher is not None
         self._max_retry = max(0, min(int(max_retry), 1))
+        self._gate_mode = max(0, min(int(gate_mode), 2))
+
+    def apply_overrides(self, *, gate_mode: int | None = None) -> None:
+        """在线更新资格门槛模式（管理端配置热改）。
+
+        Args:
+            gate_mode: 0 关 / 1 影子 / 2 开；None 表示不改。
+        """
+        if gate_mode is not None:
+            self._gate_mode = max(0, min(int(gate_mode), 2))
 
     # --- 对外 ---
     def run(self, ctx: ExecContext) -> Answer:
@@ -202,6 +229,8 @@ class GraphExecutor:
             mode=ctx.mode.value,
             timings=timings,
             notes=segment.notes,
+            graph_path=segment.path,
+            gate=segment.gate,
         )
 
     def collect(self, ctx: ExecContext) -> GraphSegment:
@@ -266,7 +295,7 @@ class GraphExecutor:
         if facts:
             return self._template_segment(facts, timings, notes, classification.intent.value)
 
-        # 模板没答上来：交给 NL2Cypher（分支 A/B）
+        # 模板没答上来：先判资格，再决定要不要交给 NL2Cypher（docs/08 §5.3）
         if not self._allow_nl2cypher:
             return GraphSegment(
                 text=INSUFFICIENT_TEXT,
@@ -275,7 +304,21 @@ class GraphExecutor:
                 status=AnswerStatus.INSUFFICIENT,
                 intent=classification.intent.value,
             )
-        return self._nl2cypher_segment(ctx, question, timings, notes, classification.intent.value)
+        decision = decide(classification.intent, question.entities)
+        if self._gate_mode == 2 and not decision.allowed:
+            logger.info("graph gate blocked: %s", decision.reason)
+            return GraphSegment(
+                text=GATE_BLOCKED_TEXT,
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.INSUFFICIENT,
+                intent=classification.intent.value,
+                path="none",
+                gate=decision.reason,
+            )
+        return self._nl2cypher_segment(
+            ctx, question, timings, notes, classification.intent.value, decision
+        )
 
     # --- 模板路径 ---
     def _template_segment(
@@ -324,6 +367,7 @@ class GraphExecutor:
             notes=tuple(notes),
             status=AnswerStatus.OK if answered else AnswerStatus.INSUFFICIENT,
             intent=intent_value,
+            path="template",
         )
 
     # --- NL2Cypher 路径 ---
@@ -334,6 +378,7 @@ class GraphExecutor:
         timings: dict[str, int],
         notes: list[str],
         intent_value: str,
+        decision: GateDecision,
     ) -> GraphSegment:
         """生成并执行 NL2Cypher，失败时按上限重试。
 
@@ -343,6 +388,7 @@ class GraphExecutor:
             timings: 已累计的耗时。
             notes: 已有说明。
             intent_value: 主意图值。
+            decision: 资格判定；影子模式下即使被拦也继续执行，只记录结论。
 
         Returns:
             图谱段。
@@ -368,6 +414,14 @@ class GraphExecutor:
                 continue
 
             timings["graph"] = _ms(started)
+            # 影子模式下被拦的问题仍然执行，只是把结论写进 gate，供灰度期统计。
+            # 判定原因优先于锚定结果：先回答「该不该生成」，再回答「生成得对不对」。
+            if decision.allowed:
+                gate_value: str | None = decision.reason
+            elif self._gate_mode == 1:
+                gate_value = f"shadow:{decision.reason}"
+            else:
+                gate_value = None
             if result.empty:
                 return GraphSegment(
                     text=INSUFFICIENT_TEXT,
@@ -375,12 +429,36 @@ class GraphExecutor:
                     notes=tuple(notes),
                     status=AnswerStatus.INSUFFICIENT,
                     intent=intent_value,
+                    path="nl2cypher",
+                    gate=gate_value,
                 )
             names = [
                 str(row.get("name") or row.get("title"))
                 for row in result.rows
                 if row.get("name") or row.get("title")
             ]
+            if self._gate_mode >= 1 and names:
+                verify_started = time.perf_counter()
+                anchored = self._anchored(decision.anchors, names)
+                # 0 毫秒也是有意义的观测值：阶段耗时里保留这一项
+                timings["verify"] = _ms(verify_started)
+                if not anchored:
+                    if self._gate_mode == 2:
+                        logger.info("graph gate rejected unanchored result")
+                        notes.append("自动生成的查询结果没有挂在实体上，已丢弃")
+                        return GraphSegment(
+                            text=ANCHOR_FAILED_TEXT,
+                            timings=timings,
+                            notes=tuple(notes),
+                            status=AnswerStatus.INSUFFICIENT,
+                            intent=intent_value,
+                            path="nl2cypher",
+                            gate=REASON_RESULT_NOT_ANCHORED,
+                        )
+                    # 影子模式：只有「本来就该放行」的问题才记成锚定失败，
+                    # 否则会把「该不该生成」的结论盖掉，灰度统计就失真了
+                    if decision.allowed:
+                        gate_value = f"shadow:{REASON_RESULT_NOT_ANCHORED}"
             notes.append("该问题由自动生成的图谱查询回答")
             return GraphSegment(
                 text=f"根据知识图谱：{'、'.join(names)}。",
@@ -395,6 +473,8 @@ class GraphExecutor:
                 notes=tuple(notes),
                 status=AnswerStatus.OK,
                 intent=intent_value,
+                path="nl2cypher",
+                gate=gate_value,
             )
 
         timings["graph"] = _ms(started)
@@ -404,7 +484,34 @@ class GraphExecutor:
             notes=tuple(notes),
             status=AnswerStatus.INSUFFICIENT,
             intent=intent_value,
+            path="nl2cypher",
+            gate=decision.reason
+            if decision.allowed
+            else (f"shadow:{decision.reason}" if self._gate_mode == 1 else None),
         )
+
+    def _anchored(self, anchors: Sequence[Entity], names: Sequence[str]) -> bool:
+        """校验结果是否挂在每个锚点上（R3）。
+
+        Args:
+            anchors: 锚点实体；为空说明没有可校验的基准。
+            names: 生成查询返回的名称列表。
+
+        Returns:
+            True 表示每个锚点都至少连上一个结果；查询失败按未锚定处理。
+        """
+        if not anchors or not names:
+            return False
+        for anchor in anchors:
+            try:
+                result = self._graph.execute(build_anchor_probe(anchor, names))
+            except (GraphUnavailableError, DomainError):
+                logger.warning("anchor probe failed: %s", anchor.name)
+                return False
+            hit = result.rows[0].get("hit") if result.rows else 0
+            if not hit:
+                return False
+        return True
 
     def _schema(self, notes: list[str]) -> GraphSchema:
         """读取结构白名单；失败时返回空 schema 并记一条说明。

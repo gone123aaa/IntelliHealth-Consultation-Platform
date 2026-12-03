@@ -374,6 +374,8 @@ v1 增加（可选，向后兼容）：
 | `meta.cached` | bool | 是否命中服务端缓存（TTL 600s，容量 512） |
 | `meta.elapsed_ms` | int | **服务端**处理耗时，从用例入口起算；不含网络与 FastAPI 反序列化 |
 | `meta.degraded` | bool | 是否发生降级或生成组件不可用 |
+| `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `none`；非图谱模式为 null |
+| `meta.gate` | string \| null | **P0 新增**，图谱资格判定：`intent_anchor` \| `multi_anchor` \| `single_anchor_open` \| `no_anchor` \| `result_not_anchored`；影子期被拦的问题以 `shadow:` 前缀出现 |
 
 #### 响应时间预算（2026-12-02 实测，20 题 × 4 模式）
 
@@ -556,10 +558,12 @@ v1 增加（可选，向后兼容）：
 
 - `source`：`env`（来自配置文件的生效值）或 `override`（在线改过，存 SQLite）。
 - **只有界面上看得见的项才可能被改**：可改白名单为 `hybrid_doc_top_k`、`agent_timeout_s`、`agent_max_steps`、
-  `retrieval_min_score` 四项，且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。
+  `retrieval_min_score`、`graph_recall_gate` 五项，且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。
   这些值都在**每次请求时读取**，改完立即生效。
 - `retrieval_min_score` 是文献相似度阈值（0–1 的浮点，默认 0.55）：低于它的片段直接丢弃。
   它是**语料相关的绝对分**，换语料或换嵌入模型必须重测，见 `docs/07` §18。
+- `graph_recall_gate` 是图谱资格门槛模式（整数）：`0` 关（旧行为）、`1` 影子（只记录不拦，默认）、`2` 开（拦截）。
+  语义见 `docs/08` §5.3；灰度期默认 `1`，看 `scripts/gate_report.py` 的统计再切 `2`。
 - `PATCH` 请求体 `{ "key": "...", "value": "..." }`；不可改 400 `setting_not_editable`，类型转换失败 400 `invalid_setting_value`。
 
 ### 4.10 `GET /v1/admin/errors` — 异常日志（管理员）
@@ -679,6 +683,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v3 | 2026-12-03 | **破坏性变更**：`mode=agent` 返回 422（实现层保留）；管理员调用 `/v1/chat` 返回 403 `admin_no_chat`；`/v1/admin/config` 只展示且只接受 `hybrid_doc_top_k` 的在线修改。**增量**：`X-Request-Id`；`/v1/admin/health/deep`；`/v1/admin/records` 三个接口；`/v1/admin/errors` 增 `request_id`/`detail`/`mode`；重建状态增 `progress`/`error_detail`/`last_build` | 仍在用 `agent` 的调用方需改；其余向后兼容 |
 | v4 | 2026-12-03 | **恢复**：`mode=agent` 重新可用；`/v1/admin/config` 恢复展示 `agent_*` 三项（两项可改、一项只读）。**行为修正**：确定性回退的答案由 `ok` 改为 `degraded`，正文只保留前 3 条检索片段 | 相对 v3 是回滚式变更；前端恢复第四个选项卡 |
 | v5 | 2026-12-03 | **增量**：新增会话五个接口（`/v1/conversations`）；`POST /v1/chat` 增 `conversation_id` 入参，响应增 `conversation_id` / `message_id` / `resolved_question`；新增错误码 `conversation_not_found` / `conversation_full` / `too_many_conversations`。**行为变更**：带上文时不做回答缓存 | 不带 `conversation_id` 的旧调用仍然可用（服务端自动建会话） |
+| v6 | 2026-12-03 | **增量**：`meta.graph_path`（`template` / `nl2cypher` / `none`）与 `meta.gate`（资格判定，影子期带 `shadow:` 前缀）；`/v1/admin/config` 新增可改项 `graph_recall_gate`（0 关 / 1 影子 / 2 开）；`/v1/admin/records` 每条记录增 `graph_path` / `gate`。**行为变更**：图谱模板命中但属性为空时 `status` 由 `ok` 改为 `insufficient` | 向后兼容（纯增量 + 状态更准确）；判 `ok` 的调用方会更早看到 `insufficient`，与正文一致 |
 
 ---
 

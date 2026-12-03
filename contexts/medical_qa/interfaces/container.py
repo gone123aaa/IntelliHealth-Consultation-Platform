@@ -136,6 +136,7 @@ def build_container(settings: Settings | None = None) -> Container:
         limit=settings.graph_topk,
         allow_nl2cypher=settings.graph_nl2cypher,
         max_retry=settings.nl2cypher_max_retry,
+        gate_mode=settings.graph_recall_gate,
     )
     # hybrid 的图谱段：不摘要（避免融合前多花一次 LLM），兜底开关独立
     graph_segmenter = GraphExecutor(
@@ -148,6 +149,7 @@ def build_container(settings: Settings | None = None) -> Container:
         limit=settings.graph_topk,
         allow_nl2cypher=settings.hybrid_nl2cypher,
         max_retry=settings.nl2cypher_max_retry,
+        gate_mode=settings.graph_recall_gate,
     )
     hybrid_executor = HybridExecutor(
         graph_segmenter,
@@ -202,6 +204,10 @@ def build_container(settings: Settings | None = None) -> Container:
         )
         hybrid_executor.apply_overrides(doc_top_k=values.get("hybrid_doc_top_k"))  # type: ignore[arg-type]
         retriever.apply_overrides(min_score=values.get("retrieval_min_score"))  # type: ignore[arg-type]
+        gate_mode = values.get("graph_recall_gate")
+        if gate_mode is not None:
+            graph_executor.apply_overrides(gate_mode=int(gate_mode))
+            graph_segmenter.apply_overrides(gate_mode=int(gate_mode))
 
     def milvus_deep() -> str:
         """深检向量库：真的查一次集合行数。"""
