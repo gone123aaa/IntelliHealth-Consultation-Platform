@@ -45,23 +45,15 @@ export default function Login() {
 
   return (
     <div className={styles.page}>
-      {/* 左：一张安静的画面，把「这是什么地方」说在表单之前 */}
-      <section className={styles.scene} aria-hidden="true">
-        <img className={styles.sceneImage} src="/media/scene-herbs.webp" alt="" />
-        <div className={styles.sceneVeil} />
-        <div className={styles.sceneText}>
-          <p className={styles.sceneKicker}>企业健康咨询 · 内部平台</p>
-          <p className={styles.sceneLine}>问得清楚，答得有据。</p>
-          <p className={styles.sceneSub}>图谱给事实，文献给解释——每一句建议背后都能翻回原文。</p>
-        </div>
-      </section>
+      {/* 全屏一张图：登录卡居中，标语压左下角 */}
+      <img className={styles.backdrop} src="/media/login-tea.webp" alt="" aria-hidden="true" />
+      <div className={styles.veil} aria-hidden="true" />
 
-      {/* 右：表单 */}
-      <section className={styles.panel}>
-        <Link to="/" className={styles.brand}>
-          大健康 AI 智能问述平台
-        </Link>
+      <Link to="/" className={styles.brand}>
+        大健康 AI 智能问述平台
+      </Link>
 
+      <main className={styles.stage}>
         <form className={styles.card} onSubmit={submit}>
           <h1 className={styles.title}>登录</h1>
           <p className={styles.lead}>使用企业分配的账号进入平台。</p>
@@ -133,11 +125,17 @@ export default function Login() {
             演示账号只用于验收演示，正式环境请改用强口令。
           </p>
         </form>
+      </main>
 
-        <Link to="/" className={styles.back}>
-          返回首页
-        </Link>
-      </section>
+      <div className={styles.slogan}>
+        <p className={styles.sloganKicker}>企业健康咨询 · 内部平台</p>
+        <p className={styles.sloganLine}>问得清楚，答得有据。</p>
+        <p className={styles.sloganSub}>图谱给事实，文献给解释——每一句建议背后都能翻回原文。</p>
+      </div>
+
+      <Link to="/" className={styles.back}>
+        返回首页
+      </Link>
     </div>
   )
 }

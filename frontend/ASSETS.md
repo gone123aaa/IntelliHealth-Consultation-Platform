@@ -3,7 +3,7 @@
 > 本文件记录前端用到的每一样「非代码资产」：来源、许可、获取方式。
 > 规则：**没有记录来源的素材不允许进仓库**。占位素材必须显式标注"占位"。
 
-## 影像（v6，2026-12-03）
+## 影像（v7，2026-12-03）
 
 静帧来自 **Pexels**，遵循 [Pexels License](https://www.pexels.com/license/)：可免费用于商业与非商业项目、无需署名、不得转售原素材、不得暗示作者背书。
 
@@ -16,7 +16,12 @@
 | 服务磁贴 1 · 咨询辅助 | `public/media/scene-consult.webp` | kaboompics.com | [pexels.com/photo/7195310](https://www.pexels.com/photo/7195310/) | 1400×934，38 KB |
 | 服务磁贴 2 · 知识底座 | `public/media/scene-herbs.webp` | Chinese Medicine Podcast | [pexels.com/photo/12809571](https://www.pexels.com/photo/12809571/) | 1400×933，124 KB |
 | 服务磁贴 3 · 流程支持 | `public/media/scene-tea.webp` | Anna Pou | [pexels.com/photo/8330255](https://www.pexels.com/photo/8330255/) | 1200×1800，182 KB |
-| 登录页左栏画面 | 复用 `scene-herbs.webp` | 同上 | 同上 | 同一文件，`object-position: 62% 46%` 换一个取景位置，避免与首页磁贴"复制粘贴" |
+| 登录页全屏底图 | `public/media/login-tea.webp` | Hồng Quang Official | [pexels.com/photo/33428114](https://www.pexels.com/photo/33428114/)（越南茶园，逆光嫩叶） | 2400×1600 源 → 16:9 居中裁切 → 1920×1080 WebP q72，89 KB |
+
+**登录页为什么换图（v7）**：v5/v6 复用 `scene-herbs` 做左半个画面，改成「全屏图 + 居中玻璃卡」之后，
+一张暗木桌铺满 1440×900 会显得像药铺的宣传页，而且和首屏那条明亮茶园不是同一个气质。
+换成 #33428114（逆光下的嫩叶）之后，画面亮、有光斑、留白足够让居中的卡压得住；
+它是横构图，但主体在中间，裁成 16:9 不丢东西。
 
 **为什么从书架换成茶园**：v5 的书架（#18797）解决的是"语义"，没解决"亮度"——它暗到必须靠 0.58 的纱幕和 `brightness(0.88)`
 才压得住字，画面本身只剩书脊的轮廓；随后把亮度拉到 1.06、纱幕降到 0.48，书脊红了绿了，但整块首屏仍在"夜里"。
@@ -40,6 +45,8 @@
 **生成方式**：
 
 - 封面：`python scripts/prepare_media.py`（需要 Pillow；把 `var/assets-probe/{pexels_id}.jpg` 转 WebP 并压到 ≤300 KB）
+- 图片（Pexels CDN 直取，`pexels.com/search/` 会 403 但 CDN 不限）：`https://images.pexels.com/photos/{id}/pexels-photo-{id}.jpeg?auto=compress&cs=tinysrgb&w=2400`；
+  登录页那张就是这么取的（2400×1600，323 KB），再用 Pillow 裁成 16:9、压到 WebP。
 - 视频（Mixkit）：`https://assets.mixkit.co/videos/{id}/{id}-720.mp4`；1080 版本与 `-thumb-1080-*` 都返回 403，720 稳定。
 - 视频（Pexels 旧路径）：`https://videos.pexels.com/video-files/{id}/{id}-sd_960_540_30fps.mp4`；`/download/video/{id}/` 是最高清晰度（约 9 MB），超预算。
 

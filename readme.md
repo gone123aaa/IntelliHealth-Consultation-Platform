@@ -1,4 +1,4 @@
-# 大健康 AI 智能问述平台
+﻿# 大健康 AI 智能问述平台
 
 > 面向健康咨询场景的「有据可依」问答系统：同一句问题，可以只查文献、只查知识图谱，或两路融合；
 > 每条结论都能点回文献页码或图谱关系，答不了的时候会明说，而不是编一段。
@@ -38,11 +38,11 @@ Python 3.13 · FastAPI · LangChain · Neo4j · Milvus Lite · BGE-M3 · React 1
 
 | 控制台 | 管理页 |
 | --- | --- |
-| ![控制台](screenshots/console-v6.png) | ![管理页](screenshots/admin-v5.png) |
+| ![控制台](screenshots/console-v7.png) | ![管理页](screenshots/admin-v5.png) |
 
 | 登录 | 被护栏拒绝时 |
 | --- | --- |
-| ![登录](screenshots/login-v5.png) | ![拒绝](screenshots/console-reject.png) |
+| ![登录](screenshots/login-v7.png) | ![拒绝](screenshots/console-reject.png) |
 
 工具模式下，答案下方会列出每一次工具调用：用了哪个工具、参数是什么、花了多久、成功与否。
 
