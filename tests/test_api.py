@@ -479,6 +479,8 @@ def test_qa_records_paginate():
     assert over["items"] == [] and over["total"] == 5
     # 页码非法值被接口挡下
     assert admin.get("/v1/admin/records", params={"page": 0}).status_code == 422
+    # 默认每页 20 条（不带 limit 的老调用也是这个口径）
+    assert admin.get("/v1/admin/records").json()["page_size"] == 20
 
 
 def test_qa_record_handled_toggle_and_delete():

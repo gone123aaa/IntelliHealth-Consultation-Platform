@@ -187,7 +187,7 @@ export function adminHealthDeep(): Promise<HealthResponse> {
 }
 
 export function adminRecords(
-  limit = 50,
+  limit = 20,
   page = 1,
   status?: string,
   graphPath?: 'template' | 'nl2cypher' | 'none',

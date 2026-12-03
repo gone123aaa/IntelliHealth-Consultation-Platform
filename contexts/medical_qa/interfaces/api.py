@@ -592,7 +592,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     # --- 问答记录（管理员）---
     @app.get("/v1/admin/records", response_model=QaRecordListResponse, tags=["admin"])
     def admin_records(
-        limit: int = 50,
+        limit: int = 20,
         page: int = Query(1, ge=1),
         status: str | None = None,
         handled: bool | None = None,

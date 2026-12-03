@@ -608,7 +608,7 @@ v1 增加（可选，向后兼容）：
 - `graph_path`（**v8**）：`template` / `nl2cypher` / `none` 精确筛选；非枚举值返回 422。旧记录的该列为空，不会被这三个值命中。
 - `summary`（**v8**）：**本页**记录的路径分布，供筛选栏显示计数；不是全库统计（全库口径用 `scripts/gate_report.py`）。
 - `page`（**v9**）：页码，从 1 开始，`ge=1`，0 或负数返回 422；越界页返回空 `items` 但 `total` 照给，前端据此收住「下一页」。
-- `total` / `page_size`（**v9**）：按当前筛选条件统计的总条数与每页条数（`limit` 收敛到 1~200）。
+- `total` / `page_size`（**v9**）：按当前筛选条件统计的总条数与每页条数（`limit` 默认 20，收敛到 1~200）。
 - **每次 `/v1/chat` 都写一条**（任何状态），失败不影响本次回答。
 - 只保留**最近 500 条**；`DELETE` 清空（`{"deleted": n}`）；`PATCH { "handled": true }` 标记已看过（`{"ok": true}`）。
 - **这里保存问题与回答原文**：这是「发现答不了的问题」的前提。因此：仅管理员可见、只存本地 `var/app.db`、
@@ -695,7 +695,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v6 | 2026-12-03 | **增量**：`meta.graph_path`（`template` / `nl2cypher` / `none`）与 `meta.gate`（资格判定，影子期带 `shadow:` 前缀）；`/v1/admin/config` 新增可改项 `graph_recall_gate`（0 关 / 1 影子 / 2 开）；`/v1/admin/records` 每条记录增 `graph_path` / `gate`。**行为变更**：图谱模板命中但属性为空时 `status` 由 `ok` 改为 `insufficient` | 向后兼容（纯增量 + 状态更准确）；判 `ok` 的调用方会更早看到 `insufficient`，与正文一致 |
 | v7 | 2026-12-03 | **增量**：`agent` 模式也记录 `meta.graph_path` / `meta.gate`（按工具实际走过的图谱路径，生成式优先；结果被锚定校验丢弃时 `gate=result_not_anchored`）；`nl2cypher` 工具要求 `entity` 参数、且结果必须沿一跳连回该实体，否则以 `ok=false, note=result_not_anchored` 回填给模型 | 向后兼容；agent 中不带 `entity` 的生成调用会拿到 `missing_entity` 错误，模型通常下一轮补上 |
 | v8 | 2026-12-03 | **增量**：`meta.cypher`（生成式查询回显，≤500 字）；`/v1/admin/records` 增 `graph_path` 筛选与 `summary` 本页分布；会话消息（`GET /v1/conversations/{id}`）增 `graph_path` / `gate` / `cypher`，刷新后仍可回显 | 纯增量；`graph_path=drop` 这类非枚举值返回 422，避免拼错参数静默返回全量 |
-| v9 | 2026-12-03 | **增量**：`/v1/admin/records` 增 `page` 入参与 `total` / `page` / `page_size` 出参，管理端问答记录改为分页（每页 20 条）；`page=0` 返回 422，越界页返回空列表但 `total` 照给 | 纯增量；不带 `page` 的老调用等价于第 1 页 |
+| v9 | 2026-12-03 | **增量**：`/v1/admin/records` 增 `page` 入参与 `total` / `page` / `page_size` 出参，管理端问答记录改为分页（每页 20 条，`limit` 默认值同步改为 20）；`page=0` 返回 422，越界页返回空列表但 `total` 照给 | 纯增量；不带 `page` 的老调用等价于第 1 页；不带 `limit` 的老调用从 50 条变 20 条（`/v1/admin/errors` 仍是 50） |
 
 ---
 
