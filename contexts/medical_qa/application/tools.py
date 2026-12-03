@@ -26,6 +26,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from contexts.medical_qa.application.graph_recall import GraphRecall
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.graph.cypher import build_query
+from contexts.medical_qa.domain.graph.gate import REASON_RESULT_NOT_ANCHORED
 from contexts.medical_qa.domain.intent.taxonomy import GRAPH_INTENTS, Intent
 from contexts.medical_qa.domain.model import (
     DocumentHit,
@@ -50,12 +51,14 @@ class ToolOutcome:
         ok: 是否成功。
         note: 失败原因或补充说明。
         evidence: 本次调用产生的证据。
+        path: 图谱路径（template / nl2cypher），供管理端统计 agent 走没走图谱。
     """
 
     text: str
     ok: bool = True
     note: str | None = None
     evidence: tuple[Evidence, ...] = ()
+    path: str | None = None
 
 
 class RetrieverLike(Protocol):
@@ -260,10 +263,13 @@ class ToolBox:
                 ok=True,
                 note="empty",
             )
-        return ToolOutcome(text=result.text, evidence=result.evidence)
+        return ToolOutcome(text=result.text, evidence=result.evidence, path="template")
 
     def _nl2cypher(self, args: Mapping[str, Any]) -> ToolOutcome:
-        """生成并执行只读 Cypher。
+        """生成并执行只读 Cypher，并要求结果挂在实体上。
+
+        不做资格判定（意图与实体由模型显式给出，没有「该不该生成」的判断对象），
+        但做锚定校验：结果连不回实体就当不可信，把原因回填给模型让它换工具或换问法。
 
         Args:
             args: 含 question / entity 的参数字典。
@@ -277,11 +283,29 @@ class ToolBox:
         if not question:
             return ToolOutcome(text="错误：缺少 question 参数。", ok=False, note="missing_question")
         entity_name = str(args.get("entity") or "").strip() or None
+        # 没有实体就没有锚定基准，结果无法校验：让模型补上 entity 再试
+        if entity_name is None:
+            return ToolOutcome(
+                text="错误：该工具需要 entity（图谱里的实体标准名）才能校验结果。",
+                ok=False,
+                note="missing_entity",
+            )
 
-        result = self._recall.natural(question, entity_name)
+        result = self._recall.natural(question, entity_name, verify_anchor=True)
+        if result.gate == REASON_RESULT_NOT_ANCHORED:
+            return ToolOutcome(
+                text=f"查询结果没有挂在「{entity_name}」上，判定为不可信，已丢弃。"
+                "请改用 graph_template，或换一种问法。",
+                ok=False,
+                note=REASON_RESULT_NOT_ANCHORED,
+            )
         if result.empty:
             return ToolOutcome(text="查询成功，但图谱中没有匹配数据。", ok=True, note="empty")
-        return ToolOutcome(text="图谱查询结果：" + result.text, evidence=result.evidence)
+        return ToolOutcome(
+            text="图谱查询结果：" + result.text,
+            evidence=result.evidence,
+            path="nl2cypher",
+        )
 
     def _doc_search(self, args: Mapping[str, Any]) -> ToolOutcome:
         """检索文献。
@@ -339,6 +363,7 @@ class ToolBox:
             evidence=(
                 Evidence(kind=EvidenceKind.GRAPH, title=drug, detail="药品-厂商"),
             ),
+            path="template",
         )
 
 

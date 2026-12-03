@@ -41,8 +41,26 @@ class StubInspector:
         self.explain_calls += 1
 
 
+class ProbeAwareGraph:
+    """锚定探针返回命中，其余查询转给内部图谱。
+
+    `nl2cypher` 工具现在要求结果挂在实体上，探针查询单独识别（intent=ANCHOR_PROBE）。
+    """
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    def execute(self, query):
+        if query.intent == "ANCHOR_PROBE":
+            return GraphResult(rows=({"hit": 1},), columns=("hit",))
+        return self.inner.execute(query)
+
+    def healthy(self) -> bool:
+        return True
+
+
 def make_box(graph=None, retriever=None, planner=None, inspector=None) -> ToolBox:
-    target = graph or FakeGraph(rows=HIT.rows, columns=HIT.columns)
+    target = ProbeAwareGraph(graph or FakeGraph(rows=HIT.rows, columns=HIT.columns))
     return ToolBox(
         target,
         retriever,
@@ -130,6 +148,39 @@ def test_nl2cypher_runs_and_returns_names():
     )
     assert outcome.ok
     assert "头痛" in outcome.text
+    assert outcome.path == "nl2cypher"
+
+
+def test_nl2cypher_requires_entity_for_anchor_check():
+    query = GraphQuery(
+        cypher="MATCH (d:Disease {name: $name})-[:has_symptom]->(x:Symptom) RETURN x.name AS name",
+        params={"name": "高血压"},
+    )
+    planner = StubPlanner(query)
+    outcome = make_box(planner=planner).call("nl2cypher", {"question": "高血压有什么症状"})
+    assert outcome.ok is False
+    assert outcome.note == "missing_entity"
+    assert planner.calls == 0  # 没有锚定基准就不值得花一次模型调用
+
+
+def test_nl2cypher_discards_result_that_is_not_anchored():
+    class UnanchoredGraph(ProbeAwareGraph):
+        def execute(self, query):
+            if query.intent == "ANCHOR_PROBE":
+                return GraphResult(rows=({"hit": 0},), columns=("hit",))
+            return self.inner.execute(query)
+
+    query = GraphQuery(
+        cypher="MATCH (d:Disease {name: $name})-[:has_symptom]->(x:Symptom) RETURN x.name AS name",
+        params={"name": "高血压"},
+    )
+    unanchored = UnanchoredGraph(FakeGraph(rows=HIT.rows, columns=HIT.columns))
+    box = ToolBox(unanchored, recall=GraphRecall(unanchored, planner=StubPlanner(query)))
+    outcome = box.call("nl2cypher", {"question": "高血压有什么症状", "entity": "高血压"})
+    assert outcome.ok is False
+    assert outcome.note == "result_not_anchored"
+    assert "不可信" in outcome.text
+    assert outcome.evidence == ()
 
 
 def test_nl2cypher_rejects_fabricated_relation():
@@ -141,7 +192,7 @@ def test_nl2cypher_rejects_fabricated_relation():
         params={},
     )
     outcome = make_box(planner=StubPlanner(bad), inspector=StubInspector(schema)).call(
-        "nl2cypher", {"question": "高血压靠什么导致"}
+        "nl2cypher", {"question": "高血压靠什么导致", "entity": "高血压"}
     )
     assert outcome.ok is False
     assert outcome.note == "invalid_query"

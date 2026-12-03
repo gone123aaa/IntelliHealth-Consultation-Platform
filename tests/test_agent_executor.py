@@ -315,3 +315,52 @@ def test_dag_fallback_wraps_agent_answer():
     answer = executor.run(ctx())
     assert answer.text == "DAG 答案"
     assert answer.mode == "agent"
+
+
+# --- 图谱轨迹：agent 走没走图谱要能统计 ---
+
+
+def test_graph_tool_path_is_recorded():
+    outcomes = {"graph_template": ToolOutcome(text="硝苯地平", path="template")}
+    answer = make_executor([CALL_TURN, ANSWER_TURN], outcomes).run(ctx())
+    assert answer.graph_path == "template"
+    assert answer.gate is None
+
+
+def test_generated_path_wins_over_template():
+    turn = ToolTurn(
+        content="",
+        calls=(
+            ToolRequest(name="graph_template", args={"intent": "DISEASE_DRUG", "entity": "高血压"}, call_id="c1"),
+            ToolRequest(name="nl2cypher", args={"question": "哪些药", "entity": "高血压"}, call_id="c2"),
+        ),
+    )
+    outcomes = {
+        "graph_template": ToolOutcome(text="硝苯地平", path="template"),
+        "nl2cypher": ToolOutcome(text="图谱查询结果：氨氯地平", path="nl2cypher"),
+    }
+    answer = make_executor([turn, ANSWER_TURN], outcomes).run(ctx())
+    assert answer.graph_path == "nl2cypher"
+
+
+def test_no_graph_tool_means_none():
+    answer = make_executor([ANSWER_TURN]).run(ctx())
+    assert answer.graph_path == "none"
+    assert answer.gate is None
+
+
+def test_discarded_generated_result_is_recorded_as_gate():
+    outcomes = {
+        "nl2cypher": ToolOutcome(
+            text="查询结果没有挂在「高血压」上，判定为不可信，已丢弃。",
+            ok=False,
+            note="result_not_anchored",
+        )
+    }
+    turn = ToolTurn(
+        content="",
+        calls=(ToolRequest(name="nl2cypher", args={"question": "哪些药", "entity": "高血压"}, call_id="c1"),),
+    )
+    answer = make_executor([turn, ANSWER_TURN], outcomes).run(ctx())
+    assert answer.gate == "result_not_anchored"
+    assert answer.graph_path == "none"  # 结果被丢弃，不算走通图谱

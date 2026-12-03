@@ -42,6 +42,7 @@ from contexts.medical_qa.domain.graph.gate import (
     REASON_RESULT_NOT_ANCHORED,
     GateDecision,
     build_anchor_probe,
+    build_name_probe,
     decide,
 )
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
@@ -338,15 +339,22 @@ class GraphRecall:
         )
 
     # --- 入口三：单发生成式查询（agent 的 nl2cypher 工具） ---
-    def natural(self, question: str, name: str | None = None) -> RecallResult:
+    def natural(
+        self, question: str, name: str | None = None, *, verify_anchor: bool = False
+    ) -> RecallResult:
         """生成一条只读 Cypher 并执行，返回命中的名称。
 
-        不判资格、不做锚定、不重试：意图与实体由模型显式给出，失败原因直接回填给模型
-        让它换一种问法，比让程序替它重试更有效。
+        不判资格、不重试：意图与实体由模型显式给出，失败原因直接回填给模型让它
+        换一种问法，比让程序替它重试更有效。
+
+        `verify_anchor=True` 时做锚定校验（R3）：结果必须沿一跳连回 `name`，
+        连不上就丢弃并置 `gate=result_not_anchored`——agent 无法预判「该不该生成」，
+        但可以拒绝「生成得不对」的结果。
 
         Args:
             question: 要查询的自然语言问题。
             name: 实体标准名，注入为 `$name`。
+            verify_anchor: 是否要求结果挂在 `name` 上（agent 工具传 True）。
 
         Returns:
             召回结果；`empty=True` 表示查询成立但没命中。
@@ -358,22 +366,39 @@ class GraphRecall:
         """
         started = time.perf_counter()
         result = self._generate_and_execute(question, name, None, self._schema(None))
+        timings = {"graph": _ms(started)}
         names = _names(result)
+        if not names:
+            return RecallResult(
+                timings=timings,
+                status=AnswerStatus.INSUFFICIENT,
+                path="nl2cypher",
+                empty=True,
+            )
+        if verify_anchor and name:
+            verify_started = time.perf_counter()
+            anchored = self._anchored_by_name(name, names)
+            timings["verify"] = _ms(verify_started)
+            if not anchored:
+                logger.info("agent nl2cypher result not anchored on %s", name)
+                return RecallResult(
+                    timings=timings,
+                    status=AnswerStatus.INSUFFICIENT,
+                    path="nl2cypher",
+                    gate=REASON_RESULT_NOT_ANCHORED,
+                )
         return RecallResult(
             text="、".join(names),
-            evidence=()
-            if not names
-            else (
+            evidence=(
                 Evidence(
                     kind=EvidenceKind.GRAPH,
                     title=name or "知识图谱",
                     detail="自动生成的图谱查询",
                 ),
             ),
-            timings={"graph": _ms(started)},
-            status=AnswerStatus.OK if names else AnswerStatus.INSUFFICIENT,
+            timings=timings,
+            status=AnswerStatus.OK,
             path="nl2cypher",
-            empty=not names,
         )
 
     # --- 模板路径 ---
@@ -588,6 +613,25 @@ class GraphRecall:
             if not hit:
                 return False
         return True
+
+    def _anchored_by_name(self, name: str, names: Sequence[str]) -> bool:
+        """只知道实体名、不知道标签时的锚定校验（agent 的生成工具用）。
+
+        Args:
+            name: 实体标准名。
+            names: 生成查询返回的名称列表。
+
+        Returns:
+            True 表示至少有一个结果沿一跳连回该实体；查询失败按未锚定处理。
+        """
+        if not name or not names:
+            return False
+        try:
+            result = self._graph.execute(build_name_probe(name, names))
+        except (GraphUnavailableError, DomainError):
+            logger.warning("name anchor probe failed: %s", name)
+            return False
+        return bool(result.rows[0].get("hit")) if result.rows else False
 
     def _schema(self, notes: list[str] | None) -> GraphSchema:
         """读取结构白名单，并与静态声明比对漂移。

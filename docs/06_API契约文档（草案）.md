@@ -374,7 +374,7 @@ v1 增加（可选，向后兼容）：
 | `meta.cached` | bool | 是否命中服务端缓存（TTL 600s，容量 512） |
 | `meta.elapsed_ms` | int | **服务端**处理耗时，从用例入口起算；不含网络与 FastAPI 反序列化 |
 | `meta.degraded` | bool | 是否发生降级或生成组件不可用 |
-| `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `none`；非图谱模式为 null |
+| `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `none`；agent 模式同样记录（按工具实际走过的路，生成式优先），非图谱模式为 null |
 | `meta.gate` | string \| null | **P0 新增**，图谱资格判定：`intent_anchor` \| `no_graph_intent` \| `no_anchor` \| `result_not_anchored`；影子期被拦的问题以 `shadow:` 前缀出现 |
 
 #### 响应时间预算（2026-12-02 实测，20 题 × 4 模式）
@@ -684,6 +684,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v4 | 2026-12-03 | **恢复**：`mode=agent` 重新可用；`/v1/admin/config` 恢复展示 `agent_*` 三项（两项可改、一项只读）。**行为修正**：确定性回退的答案由 `ok` 改为 `degraded`，正文只保留前 3 条检索片段 | 相对 v3 是回滚式变更；前端恢复第四个选项卡 |
 | v5 | 2026-12-03 | **增量**：新增会话五个接口（`/v1/conversations`）；`POST /v1/chat` 增 `conversation_id` 入参，响应增 `conversation_id` / `message_id` / `resolved_question`；新增错误码 `conversation_not_found` / `conversation_full` / `too_many_conversations`。**行为变更**：带上文时不做回答缓存 | 不带 `conversation_id` 的旧调用仍然可用（服务端自动建会话） |
 | v6 | 2026-12-03 | **增量**：`meta.graph_path`（`template` / `nl2cypher` / `none`）与 `meta.gate`（资格判定，影子期带 `shadow:` 前缀）；`/v1/admin/config` 新增可改项 `graph_recall_gate`（0 关 / 1 影子 / 2 开）；`/v1/admin/records` 每条记录增 `graph_path` / `gate`。**行为变更**：图谱模板命中但属性为空时 `status` 由 `ok` 改为 `insufficient` | 向后兼容（纯增量 + 状态更准确）；判 `ok` 的调用方会更早看到 `insufficient`，与正文一致 |
+| v7 | 2026-12-03 | **增量**：`agent` 模式也记录 `meta.graph_path` / `meta.gate`（按工具实际走过的图谱路径，生成式优先；结果被锚定校验丢弃时 `gate=result_not_anchored`）；`nl2cypher` 工具要求 `entity` 参数、且结果必须沿一跳连回该实体，否则以 `ok=false, note=result_not_anchored` 回填给模型 | 向后兼容；agent 中不带 `entity` 的生成调用会拿到 `missing_entity` 错误，模型通常下一轮补上 |
 
 ---
 

@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from dataclasses import replace
-from typing import Any
+from typing import Any, Sequence
 
 from contexts.medical_qa.application.executor.base import ExecContext, LinkerLike
 from contexts.medical_qa.application.tools import ToolBox
@@ -164,6 +164,7 @@ class AgentExecutor:
         notes: list[str] = []
         trace: list[ToolCall] = []
         evidence: list[Evidence] = []
+        paths: list[str] = []
 
         if self._llm is None or not getattr(self._llm, "available", False):
             return self._fallback_answer(ctx, notes + ["模型不可用，已回退到固定多跳编排"], started)
@@ -204,12 +205,13 @@ class AgentExecutor:
                 finished = True
                 break
 
-            messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes))
+            messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes, paths))
 
         if not finished:
             notes.append("已达步数上限，基于已获取的信息作答")
 
         elapsed = _ms(started)
+        graph_path, gate = _graph_trace(paths, trace)
         if not content.strip():
             titles = [item.title for item in evidence]
             if titles:
@@ -223,6 +225,8 @@ class AgentExecutor:
                     timings={"agent": elapsed},
                     notes=notes,
                     trace=trace,
+                    graph_path=graph_path,
+                    gate=gate,
                 )
 
         if any(not call.ok for call in trace):
@@ -236,6 +240,8 @@ class AgentExecutor:
             notes=notes,
             evidence=tuple(_dedupe(evidence)),
             trace=trace,
+            graph_path=graph_path,
+            gate=gate,
         )
 
     # --- 内部 ---
@@ -257,6 +263,7 @@ class AgentExecutor:
         trace: list[ToolCall],
         evidence: list[Evidence],
         notes: list[str],
+        paths: list[str],
     ) -> list[dict[str, Any]]:
         """执行本轮工具调用并构造回填给模型的消息。
 
@@ -266,6 +273,7 @@ class AgentExecutor:
             trace: 累积的调用轨迹。
             evidence: 累积的证据。
             notes: 累积的说明。
+            paths: 累积的图谱路径（template / nl2cypher），用于写 graph_path。
 
         Returns:
             追加到对话历史的消息列表（assistant + 若干 tool）。
@@ -286,6 +294,8 @@ class AgentExecutor:
                 ok = outcome.ok
                 text = outcome.text
                 note = outcome.note
+                if outcome.path:
+                    paths.append(outcome.path)
                 trace.append(
                     ToolCall(
                         tool=request.name,
@@ -364,6 +374,8 @@ class AgentExecutor:
         notes: list[str],
         evidence: tuple[Evidence, ...] = (),
         trace: list[ToolCall] | None = None,
+        graph_path: str = "none",
+        gate: str | None = None,
     ) -> Answer:
         """构造工具调用模式的 Answer。
 
@@ -375,6 +387,8 @@ class AgentExecutor:
             notes: 说明。
             evidence: 证据。
             trace: 调用轨迹。
+            graph_path: 本次调用过的图谱路径（template / nl2cypher / none）。
+            gate: 生成结果被锚定校验丢弃时的原因，其余情况为空。
 
         Returns:
             填好公共字段的 Answer。
@@ -389,7 +403,32 @@ class AgentExecutor:
             timings=dict(timings),
             notes=tuple(dict.fromkeys(note for note in notes if note)),
             trace=tuple(trace or ()),
+            graph_path=graph_path,
+            gate=gate,
         )
+
+
+def _graph_trace(paths: Sequence[str], trace: Sequence[ToolCall]) -> tuple[str, str | None]:
+    """从工具调用里还原「走没走图谱」，供管理端统计。
+
+    生成式优先：只要成功取到过生成结果就记 nl2cypher（统计上最需要看的量）；
+    否则成功用过模板就记 template；都没用上记 none。
+
+    Args:
+        paths: 每次工具调用上报的图谱路径。
+        trace: 调用轨迹。
+
+    Returns:
+        (graph_path, gate)；gate 仅在生成结果被锚定校验丢弃时非空。
+    """
+    if "nl2cypher" in paths:
+        graph_path = "nl2cypher"
+    elif "template" in paths:
+        graph_path = "template"
+    else:
+        graph_path = "none"
+    gate = "result_not_anchored" if any(call.note == "result_not_anchored" for call in trace) else None
+    return graph_path, gate
 
 
 def _dedupe(items: list[Evidence], limit: int = 6) -> list[Evidence]:

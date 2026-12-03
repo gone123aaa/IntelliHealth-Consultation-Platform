@@ -6,7 +6,8 @@
 
 主要定义：
 - 数据类：GateDecision。
-- 函数：decide（资格判定）、build_anchor_probe（锚定校验查询）。
+- 函数：decide（资格判定）、build_anchor_probe（带标签的锚定校验）、
+  build_name_probe（只知道名字时的锚定校验，给 agent 的生成工具用）。
 
 设计取舍（docs/08 §5.3、§13.6）：
 - 只放行「图谱意图 + 该意图的主体实体」。这是唯一有校验基准的一类：关系由意图
@@ -14,6 +15,8 @@
 - 多锚点准入已删除。灰度首轮实测：放行的 2 道复合题（「A 和 B 有什么区别」）
   全部答成「A、B」罗列，错放率 2/2；而图谱能答的复合问法（「A 合并 B 怎么吃」）
   早被分类器判成图谱意图，走的正是 intent_anchor。多锚点没有一个只属于它的场景。
+- 资格判定（R1）只用于整题召回；agent 的工具入口不做 R1（意图与实体由模型显式
+  给出），但**做锚定（R3）**：结果连不回实体就丢弃，避免把不相关结果当事实用。
 """
 
 from __future__ import annotations
@@ -71,6 +74,32 @@ def decide(intent: Intent, entities: Sequence[Entity]) -> GateDecision:
     if entities:
         return GateDecision(False, REASON_NO_GRAPH_INTENT, tuple(entities))
     return GateDecision(False, REASON_NO_ANCHOR, ())
+
+
+def build_name_probe(name: str, names: Sequence[str]) -> GraphQuery:
+    """构造「只知道实体名、不知道标签」的锚定探针。
+
+    agent 的 `nl2cypher` 工具只从模型那里拿到实体名，没有标签；无标签 MATCH 会
+    扫全库（33k 节点），实测 46 ms 冷 / 14–18 ms 热，相对一次生成（2–3 s）可忽略。
+
+    Args:
+        name: 实体标准名。
+        names: 待校验的结果名称，最多取前 20 个。
+
+    Returns:
+        只读查询计划；`hit` 为命中的不同名称数。
+    """
+    rows = [item for item in names if item][:20]
+    cypher = (
+        "MATCH (a {name: $name})-[]-(x)\n"
+        "WHERE x.name IN $rows\n"
+        "RETURN count(DISTINCT x.name) AS hit"
+    )
+    return GraphQuery(
+        cypher=prepare(cypher, limit=1),
+        params={"name": name, "rows": rows},
+        intent="ANCHOR_PROBE",
+    )
 
 
 def build_anchor_probe(anchor: Entity, names: Sequence[str]) -> GraphQuery:

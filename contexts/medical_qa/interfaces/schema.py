@@ -253,8 +253,10 @@ class ChatMeta(BaseModel):
         cached: 是否命中缓存。
         elapsed_ms: 服务端耗时。
         degraded: 是否发生降级。
-        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱模式为空。
-        gate: 图谱资格判定结论；影子模式下被拦的问题以 shadow: 前缀出现。
+        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱模式为空；
+            agent 模式也记录（按工具实际走过的路，生成式优先）。
+        gate: 图谱资格判定结论；影子模式下被拦的问题以 shadow: 前缀出现；
+            agent 模式下生成结果被锚定校验丢弃时为 result_not_anchored。
     """
 
     intent: str | None = None
