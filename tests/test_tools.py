@@ -1,0 +1,167 @@
+"""工具注册表：四个工具的行为与错误包装。"""
+
+from __future__ import annotations
+
+from contexts.medical_qa.application.tools import TOOL_SPECS, ToolBox
+from contexts.medical_qa.domain.errors import GraphUnavailableError
+from contexts.medical_qa.domain.model import GraphQuery, GraphResult
+from contexts.medical_qa.domain.strategy.mode import Mode  # noqa: F401  (保持导入风格一致)
+from tests.fake_ports import FakeGraph
+from tests.test_rag_service import StubRetriever, make_hit
+
+HIT = GraphResult(rows=({"name": "头痛"}, {"name": "头晕"}), columns=("name",))
+EMPTY = GraphResult(rows=(), columns=("name",))
+
+
+class StubPlanner:
+    def __init__(self, query: GraphQuery | Exception):
+        self.query = query
+        self.calls = 0
+
+    def generate(self, question: str, *, name=None, hint=None) -> GraphQuery:
+        self.calls += 1
+        if isinstance(self.query, Exception):
+            raise self.query
+        return self.query
+
+
+class StubInspector:
+    def __init__(self, schema=None, raises: Exception | None = None):
+        self._schema = schema
+        self._raises = raises
+        self.explain_calls = 0
+
+    def schema(self):
+        if self._raises:
+            raise self._raises
+        return self._schema
+
+    def explain(self, query):
+        self.explain_calls += 1
+
+
+def make_box(graph=None, retriever=None, planner=None, inspector=None) -> ToolBox:
+    return ToolBox(
+        graph or FakeGraph(rows=HIT.rows, columns=HIT.columns),
+        retriever,
+        planner=planner,
+        inspector=inspector,
+    )
+
+
+def test_specs_expose_four_tools():
+    names = [spec["function"]["name"] for spec in TOOL_SPECS]
+    assert names == ["graph_template", "nl2cypher", "doc_search", "drug_producer"]
+
+
+def test_graph_template_returns_text_and_evidence():
+    outcome = make_box().call("graph_template", {"intent": "DISEASE_SYMPTOM", "entity": "高血压"})
+    assert outcome.ok
+    assert "头痛" in outcome.text
+    assert outcome.evidence and outcome.evidence[0].kind.value == "graph"
+
+
+def test_graph_template_rejects_unknown_intent():
+    outcome = make_box().call("graph_template", {"intent": "DROP_TABLE", "entity": "高血压"})
+    assert outcome.ok is False
+    assert outcome.note == "bad_intent"
+
+
+def test_graph_template_requires_entity():
+    outcome = make_box().call("graph_template", {"intent": "DISEASE_SYMPTOM"})
+    assert outcome.ok is False
+    assert outcome.note == "missing_entity"
+
+
+def test_graph_template_empty_result_is_not_error():
+    box = make_box(graph=FakeGraph(rows=(), columns=("name",)))
+    outcome = box.call("graph_template", {"intent": "DISEASE_SYMPTOM", "entity": "高血压"})
+    assert outcome.ok is True
+    assert outcome.note == "empty"
+
+
+def test_doc_search_formats_numbered_snippets():
+    box = make_box(retriever=StubRetriever([make_hit()]))
+    outcome = box.call("doc_search", {"query": "高血压 限盐", "top_k": 2})
+    assert outcome.ok
+    assert "[1]" in outcome.text
+    assert outcome.evidence[0].kind.value == "document"
+
+
+def test_doc_search_without_retriever_is_error():
+    outcome = make_box().call("doc_search", {"query": "高血压"})
+    assert outcome.ok is False
+    assert outcome.note == "no_retriever"
+
+
+def test_doc_search_empty_hits():
+    box = make_box(retriever=StubRetriever([]))
+    outcome = box.call("doc_search", {"query": "不存在的问题"})
+    assert outcome.ok is True
+    assert outcome.note == "empty"
+
+
+def test_drug_producer_returns_names():
+    outcome = make_box().call("drug_producer", {"drug": "硝苯地平"})
+    assert outcome.ok
+    assert "硝苯地平" in outcome.text
+
+
+def test_drug_producer_requires_drug():
+    outcome = make_box().call("drug_producer", {})
+    assert outcome.ok is False
+    assert outcome.note == "missing_drug"
+
+
+def test_nl2cypher_without_planner_is_error():
+    outcome = make_box().call("nl2cypher", {"question": "高血压和糖尿病的关系"})
+    assert outcome.ok is False
+    assert outcome.note == "no_planner"
+
+
+def test_nl2cypher_runs_and_returns_names():
+    query = GraphQuery(
+        cypher="MATCH (d:Disease {name: $name})-[:has_symptom]->(x:Symptom) RETURN x.name AS name",
+        params={"name": "高血压"},
+    )
+    outcome = make_box(planner=StubPlanner(query)).call(
+        "nl2cypher", {"question": "高血压有什么症状", "entity": "高血压"}
+    )
+    assert outcome.ok
+    assert "头痛" in outcome.text
+
+
+def test_nl2cypher_rejects_fabricated_relation():
+    from contexts.medical_qa.domain.model import GraphSchema
+
+    schema = GraphSchema(labels=frozenset({"Disease"}), relations=frozenset({"has_symptom"}))
+    bad = GraphQuery(
+        cypher="MATCH (d:Disease)-[:caozhi]->(x:Symptom) RETURN x.name AS name",
+        params={},
+    )
+    outcome = make_box(planner=StubPlanner(bad), inspector=StubInspector(schema)).call(
+        "nl2cypher", {"question": "高血压靠什么导致"}
+    )
+    assert outcome.ok is False
+    assert outcome.note == "invalid_query"
+
+
+def test_unknown_tool_is_reported_not_raised():
+    outcome = make_box().call("rm_rf", {})
+    assert outcome.ok is False
+    assert outcome.note == "unknown_tool"
+
+
+def test_graph_failure_is_wrapped_as_text():
+    class BrokenGraph:
+        def execute(self, query):
+            raise GraphUnavailableError("refused")
+
+        def healthy(self):
+            return False
+
+    outcome = make_box(graph=BrokenGraph()).call(
+        "graph_template", {"intent": "DISEASE_SYMPTOM", "entity": "高血压"}
+    )
+    assert outcome.ok is False
+    assert "知识库" in outcome.text or "错误" in outcome.text

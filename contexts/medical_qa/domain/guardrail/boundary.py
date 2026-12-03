@@ -1,0 +1,62 @@
+"""健康咨询边界与风险提示文案。
+
+职责：
+- 提供统一的免责声明、依据不足提示与风险话术判定。
+- 对涉及用药/诊疗决策的问题，在免责之外再给一句就诊指引。
+
+主要定义：
+- 常量：DISCLAIMER / RISK_DISCLAIMER / VISIT_HINT / RISK_PATTERN / INSUFFICIENT_NOTE。
+- 函数：needs_boundary_note / boundary_note / disclaimer_for。
+
+需求 10.4/15：系统是健康信息咨询工具，不得表现为诊断结论或处方。
+"""
+
+from __future__ import annotations
+
+import re
+
+DISCLAIMER = "以上信息仅供健康咨询参考，不构成诊断或处方建议；如有明显不适，请及时就医。"
+
+# 一旦问题落在用药/诊疗决策上，只写「仅供参考」不够，得说清楚下一步该找谁
+VISIT_HINT = "涉及具体用药或治疗方案，请携带近期检查结果到相应科室面诊，不要自行加减药量。"
+RISK_DISCLAIMER = f"{DISCLAIMER}{VISIT_HINT}"
+
+# 命中这些词说明用户问题涉及诊疗/用药决策，需要额外的边界提示
+RISK_PATTERN = re.compile(
+    r"(诊断|确诊|处方|开药|吃什么药|用药|剂量|手术|治疗方案|能治好吗|是不是得|严重吗)"
+)
+
+INSUFFICIENT_NOTE = "当前可查到的资料不足以完整回答该问题，以下内容仅供参考。"
+
+
+def needs_boundary_note(text: str) -> bool:
+    """判断问题是否涉及诊疗/用药风险。
+
+    Args:
+        text: 用户问题或回答文本。
+
+    Returns:
+        True 表示应追加健康边界提示。
+    """
+    return bool(RISK_PATTERN.search(text or ""))
+
+
+def boundary_note() -> str:
+    """返回标准边界提示文案。
+
+    Returns:
+        一句可直接展示给用户的健康咨询边界说明。
+    """
+    return "本回答为健康信息参考，不能替代医生的诊断和处方建议。"
+
+
+def disclaimer_for(text: str) -> str:
+    """按问题风险等级选择免责声明。
+
+    Args:
+        text: 用户原始问题。
+
+    Returns:
+        普通问题返回 `DISCLAIMER`；涉及用药/诊疗决策时返回带就诊指引的版本。
+    """
+    return RISK_DISCLAIMER if needs_boundary_note(text) else DISCLAIMER

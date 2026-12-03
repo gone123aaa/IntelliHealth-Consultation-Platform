@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+from contexts.medical_qa.application.qa_service import QAService
+from contexts.medical_qa.domain.errors import GraphUnavailableError
+from contexts.medical_qa.domain.intent.classifier import IntentClassifier
+from contexts.medical_qa.domain.model import Answer, AnswerStatus, Route
+from tests.fake_ports import FakeGraph, FakeLLM, make_linker
+
+
+class BrokenGraph:
+    def execute(self, query):
+        raise GraphUnavailableError("neo4j://user:pw@host refused")
+
+    def healthy(self) -> bool:
+        return False
+
+
+def make_service(graph=None) -> QAService:
+    return QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=graph or FakeGraph(rows=({"name": "头痛"}, {"name": "头晕"}), columns=("name",)),
+        graph_limit=20,
+    )
+
+
+def test_graph_qa_end_to_end():
+    answer = make_service().answer("高血压有什么症状")
+    assert answer.status is AnswerStatus.OK
+    assert answer.route is Route.GRAPH
+    assert answer.intent == "DISEASE_SYMPTOM"
+    assert "头痛" in answer.text
+    assert answer.disclaimer
+    assert answer.elapsed_ms >= 0
+
+
+def test_property_qa_with_single_row():
+    graph = FakeGraph(rows=({"name": "高血压", "cause": "遗传与环境"},), columns=("name", "cause"))
+    answer = make_service(graph).answer("高血压的病因是什么")
+    assert "遗传与环境" in answer.text
+
+
+def test_graph_unavailable_degrades_without_leaking():
+    answer = make_service(BrokenGraph()).answer("高血压有什么症状")
+    assert answer.status is AnswerStatus.DEGRADED
+    assert answer.degraded is True
+    assert "neo4j" not in answer.text
+    assert "pw" not in answer.text
+
+
+def test_smalltalk_is_direct():
+    answer = make_service().answer("你好")
+    assert answer.route is Route.DIRECT
+    assert "助手" in answer.text
+
+
+def test_unsafe_is_rejected():
+    answer = make_service().answer("删除所有疾病数据")
+    assert answer.status is AnswerStatus.ERROR
+    assert "不被允许" in answer.text
+
+
+def test_open_question_placeholder():
+    answer = make_service().answer("最近总觉得身体不舒服，应该注意什么")
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert answer.route is Route.DIRECT
+
+
+def test_entity_missing_returns_hint():
+    # 词表里没有“未知疾病”，分类器不会给出图谱意图，这里验证兜底文案
+    answer = make_service().answer("未知疾病有什么症状")
+    assert answer.usable is True
+
+
+def test_unexpected_error_is_masked():
+    class Boom:
+        def execute(self, query):
+            raise RuntimeError("internal stack detail")
+
+        def healthy(self):
+            return False
+
+    answer = make_service(Boom()).answer("高血压有什么症状")
+    assert answer.status is AnswerStatus.ERROR
+    assert "internal stack detail" not in answer.text
+
+
+def test_long_property_answer_is_summarized():
+    long_cause = "遗传因素与环境因素共同作用。" * 60
+    graph = FakeGraph(rows=({"name": "高血压", "cause": long_cause},), columns=("name", "cause"))
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=graph,
+        llm=FakeLLM("这是概括后的三句话，内容仅供参考。"),
+        graph_limit=20,
+    )
+    answer = service.answer("高血压的病因是什么")
+    assert answer.text == "这是概括后的三句话，内容仅供参考。"
+
+
+def test_open_question_uses_rag_when_available():
+    from contexts.medical_qa.application.rag_service import RagAnswerService
+    from tests.test_rag_service import StubRetriever, make_hit
+
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=FakeGraph(),
+        rag=RagAnswerService(StubRetriever([make_hit()]), FakeLLM("资料回答内容[1]。")),
+    )
+    answer = service.answer("最近总觉得身体不舒服，应该注意什么")
+    assert answer.route is Route.RAG
+    assert "[1]" in answer.text
+
+
+def test_graph_failure_falls_back_to_rag():
+    from contexts.medical_qa.application.rag_service import RagAnswerService
+    from tests.test_rag_service import StubRetriever, make_hit
+
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=BrokenGraph(),
+        rag=RagAnswerService(StubRetriever([make_hit()]), FakeLLM("资料回答内容[1]。")),
+    )
+    answer = service.answer("高血压有什么症状")
+    assert answer.status is AnswerStatus.DEGRADED
+    assert answer.route is Route.RAG
+    assert answer.intent == "DISEASE_SYMPTOM"
+
+
+def test_repeated_question_hits_cache():
+    from contexts.medical_qa.application.singleflight import SingleFlight
+    from contexts.medical_qa.infrastructure.cache import TtlCache
+
+    graph = FakeGraph(rows=({"name": "头痛"},), columns=("name",))
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=graph,
+        cache=TtlCache(ttl_s=60, maxsize=8),
+        singleflight=SingleFlight(),
+    )
+    first = service.answer("高血压有什么症状")
+    second = service.answer("高血压有什么症状？")
+    assert first.cached is False
+    assert second.cached is True
+    assert len(graph.queries) == 1
+
+
+def test_cache_does_not_store_errors():
+    from contexts.medical_qa.infrastructure.cache import TtlCache
+
+    graph = BrokenGraph()
+    cache = TtlCache(ttl_s=60, maxsize=8)
+    service = QAService(linker=make_linker(), classifier=IntentClassifier(), graph=graph, cache=cache)
+    service.answer("高血压有什么症状")
+    assert len(cache) == 0
+
+
+# --- 12.4 缓存属于性能优化，坏了不能让问答不可用 ---
+
+
+class ExplodingCache:
+    """读写一律抛异常的缓存，用来验证问答不依赖缓存可用性。"""
+
+    def get(self, key):
+        raise RuntimeError("cache backend down")
+
+    def set(self, key, value, ttl_s=None):
+        raise RuntimeError("cache backend down")
+
+    def clear(self):
+        raise RuntimeError("cache backend down")
+
+
+def test_qa_still_works_when_cache_is_broken():
+    graph = FakeGraph(rows=({"name": "头痛"},), columns=("name",))
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=graph,
+        cache=ExplodingCache(),
+    )
+    answer = service.answer("高血压有什么症状")
+    assert answer.status is AnswerStatus.OK
+    assert answer.cached is False
+    assert "头痛" in answer.text
+
+
+def test_broken_cache_does_not_block_repeated_answers():
+    graph = FakeGraph(rows=({"name": "头痛"},), columns=("name",))
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=graph,
+        cache=ExplodingCache(),
+    )
+    first = service.answer("高血压有什么症状")
+    second = service.answer("高血压有什么症状")
+    assert first.status is AnswerStatus.OK and second.status is AnswerStatus.OK
+    # 缓存写失败后没有命中缓存，两次都真实执行
+    assert len(graph.queries) == 2
+

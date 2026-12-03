@@ -1,0 +1,185 @@
+/**
+ * 后端响应的类型定义。
+ *
+ * 与 `contexts/medical_qa/interfaces/schema.py` 一一对应；后端加字段时同步这里。
+ * 注意：`status` 是业务状态，HTTP 200 也可能 `error`，不要用 HTTP 码判断成败。
+ */
+
+export type ChatStatus = 'ok' | 'degraded' | 'insufficient' | 'error'
+
+export type ChatMode = 'auto' | 'rag' | 'graph' | 'hybrid' | 'agent'
+
+export type RouteKind = 'graph' | 'rag' | 'hybrid' | 'agent' | 'direct' | 'fallback'
+
+export type EvidenceKind = 'graph' | 'document' | 'model'
+
+export type EvidenceStage = 'graph' | 'rag' | null
+
+export interface EvidenceItem {
+  kind: EvidenceKind
+  title: string
+  detail: string | null
+  source: string | null
+  stage: EvidenceStage
+}
+
+export interface AgentTraceItem {
+  tool: string
+  args: Record<string, unknown>
+  ms: number
+  ok: boolean
+  note: string | null
+}
+
+export interface ChatMeta {
+  intent: string | null
+  route: RouteKind | null
+  mode: ChatMode | null
+  timings: Record<string, number>
+  notes: string[]
+  agent_trace: AgentTraceItem[]
+  cached: boolean
+  elapsed_ms: number
+  degraded: boolean
+}
+
+export interface ChatResponse {
+  answer: string
+  status: ChatStatus
+  intent: string | null
+  evidence: EvidenceItem[]
+  disclaimer: string | null
+  meta: ChatMeta
+}
+
+export interface ErrorBody {
+  code: string
+  message: string
+}
+
+export interface ErrorResponse {
+  error: ErrorBody
+}
+
+export type Role = 'user' | 'admin'
+
+export interface Session {
+  username: string
+  role: Role
+  role_label: string
+}
+
+export interface ConfigItem {
+  key: string
+  value: string
+  source: 'env' | 'override'
+  editable: boolean
+}
+
+export interface ConfigResponse {
+  items: ConfigItem[]
+}
+
+export interface ErrorEvent {
+  id: number
+  ts: string
+  level: string
+  code: string
+  message: string
+  path: string | null
+  elapsed_ms: number
+  /** 请求标识：与问答记录、访问日志里的是同一个，便于串起一次请求的来龙去脉。 */
+  request_id: string | null
+  /** 异常类名或阶段说明；比错误码更能定位问题。 */
+  detail: string | null
+  mode: string | null
+}
+
+export interface ErrorListResponse {
+  items: ErrorEvent[]
+}
+
+/** 一条问答记录：问题与回答都原文保留，用来发现「答不了」的问题。 */
+export interface QaRecord {
+  id: number
+  ts: string
+  username: string
+  role: string
+  mode: string | null
+  route: string | null
+  status: ChatStatus
+  intent: string | null
+  elapsed_ms: number
+  evidence_count: number
+  degraded: boolean
+  cached: boolean
+  question: string
+  answer: string
+  /** 管理员标过「已看过」之后不再出现在待改进列表里。 */
+  handled: boolean
+}
+
+export interface QaRecordListResponse {
+  items: QaRecord[]
+}
+
+export interface ComponentHealth {
+  ok: boolean
+  detail: string | null
+  elapsed_ms: number
+}
+
+export interface HealthResponse {
+  status: 'ok' | 'degraded'
+  ready: boolean
+  version: string
+  components: Record<string, ComponentHealth>
+}
+
+export interface ReindexProgress {
+  done: number
+  total: number
+  phase: string
+}
+
+export interface ReindexLastBuild {
+  created_at: string | null
+  files: number
+  chunks: number
+  elapsed_s: number
+  collection: string | null
+}
+
+export interface ReindexStatus {
+  status?: string
+  running: boolean
+  ok: boolean | null
+  started_at: number | null
+  finished_at: number | null
+  error: string | null
+  error_detail: string | null
+  progress: ReindexProgress
+  /** 上一次成功构建的产物信息，读自 ingest manifest；从未构建过为 null。 */
+  last_build: ReindexLastBuild | null
+}
+
+/** 模式的中文展示名；auto 不出现在界面上。 */
+export const MODE_LABELS: Record<Exclude<ChatMode, 'auto'>, string> = {
+  rag: '文献',
+  graph: '图谱',
+  hybrid: '双路',
+  agent: '工具',
+}
+
+/** 实际路径的中文展示名；六个值必须齐全，缺一个就会掉进"未知路径"。 */
+export const ROUTE_LABELS: Record<RouteKind, string> = {
+  graph: '图谱',
+  rag: '文献',
+  hybrid: '双路',
+  agent: '工具',
+  direct: '直接回答',
+  fallback: '兜底路径',
+}
+
+/** 阶段耗时条的顺序固定，与契约 2.6 一致。 */
+export const TIMING_ORDER = ['link', 'graph', 'retrieve', 'compose', 'agent'] as const

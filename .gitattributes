@@ -1,0 +1,14 @@
+# 统一换行：仓库里一律 LF，Windows 检出时也不转 CRLF，避免整文件 diff
+* text=auto eol=lf
+
+# 二进制：不让 Git 尝试合并或转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.mp4 binary
+*.woff2 binary
+*.pdf binary
+*.doc binary
+*.db binary

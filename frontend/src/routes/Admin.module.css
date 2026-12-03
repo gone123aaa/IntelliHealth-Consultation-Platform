@@ -1,0 +1,424 @@
+.page {
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: var(--sp-7) var(--sp-6) var(--sp-9);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-5);
+  padding-bottom: var(--sp-5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.headerLeft {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-4);
+}
+
+.title {
+  font-size: var(--fs-24);
+  font-weight: 500;
+}
+
+.role {
+  color: var(--mist);
+  font-size: var(--fs-14);
+}
+
+.headerRight {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  font-size: var(--fs-14);
+}
+
+.headActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* 卡片里的说明段落：比 muted 大一档，承担「这段话要读」 */
+.hintBlock {
+  margin-bottom: var(--sp-3);
+  color: var(--mist);
+  font-size: var(--fs-12);
+  line-height: 1.8;
+}
+
+.stamp {
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+/* 重建信息：三行标签 + 值，比三列横排更耐窄 */
+.facts {
+  display: grid;
+  gap: 6px;
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-md);
+  background: var(--mint);
+}
+
+.facts div {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: var(--sp-3);
+  align-items: baseline;
+}
+
+.facts dt {
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.facts dd {
+  font-size: var(--fs-14);
+  white-space: nowrap;
+}
+
+.progressWrap {
+  margin-bottom: var(--sp-4);
+}
+
+.progress {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--mint-deep);
+}
+
+.progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--amber);
+  transition: width 600ms var(--ease-soft);
+}
+
+.progressText {
+  margin-top: var(--sp-2);
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.failure {
+  margin-bottom: var(--sp-3);
+  padding: 10px 14px;
+  border-left: 2px solid var(--cinnabar);
+  border-radius: var(--radius-md);
+  background: rgba(180, 83, 63, 0.07);
+  color: #8f3f2e;
+  font-size: var(--fs-14);
+}
+
+/* --- 问答记录 --- */
+.records {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.record {
+  border-bottom: 1px solid var(--rule);
+}
+
+.record:last-child {
+  border-bottom: none;
+}
+
+.recordSummary {
+  display: grid;
+  grid-template-columns: 72px minmax(200px, 1.6fr) 1fr;
+  gap: var(--sp-3);
+  align-items: baseline;
+  padding: 10px 6px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: var(--radius-md);
+}
+
+.recordSummary::-webkit-details-marker {
+  display: none;
+}
+
+.recordSummary:hover {
+  background: var(--mint);
+}
+
+.recordStatus {
+  font-size: var(--fs-12);
+  color: var(--mist);
+}
+
+.record[data-status='insufficient'] .recordStatus {
+  color: #8a6a2f;
+}
+
+.record[data-status='error'] .recordStatus {
+  color: var(--cinnabar);
+}
+
+.recordQ {
+  font-size: var(--fs-14);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 已处理的记录压暗，不再抢注意力 */
+.record[data-handled='true'] .recordQ,
+.record[data-handled='true'] .recordStatus {
+  opacity: 0.45;
+}
+
+.recordMeta {
+  color: var(--mist);
+  font-size: var(--fs-12);
+  text-align: right;
+}
+
+.recordBody {
+  padding: var(--sp-2) var(--sp-4) var(--sp-4) 78px;
+}
+
+.recordLabel {
+  margin-top: var(--sp-3);
+  color: var(--mist);
+  font-size: var(--fs-12);
+  letter-spacing: 0.1em;
+}
+
+.recordQuestion {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-15);
+}
+
+.recordAnswer {
+  margin-top: var(--sp-1);
+  padding-left: var(--sp-3);
+  border-left: 2px solid var(--rule);
+  color: var(--ink-soft);
+  font-size: var(--fs-14);
+  line-height: 1.9;
+  white-space: pre-wrap;
+}
+
+.recordActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-4);
+}
+
+/* 异常日志的说明列：主消息一行，异常类名折行 */
+.detailCell {
+  font-size: var(--fs-14);
+  white-space: normal;
+}
+
+.detailExtra {
+  display: block;
+  margin-top: 2px;
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.ghost {
+  padding: 6px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  color: var(--mist);
+  font-size: var(--fs-14);
+  transition: border-color var(--dur-feedback) var(--ease-soft), color var(--dur-feedback) var(--ease-soft);
+}
+
+.ghost:hover:not(:disabled) {
+  border-color: var(--mist);
+  color: var(--pine);
+}
+
+.ghost:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.primary {
+  padding: 8px 18px;
+  border-radius: var(--radius-pill);
+  background: var(--amber);
+  color: var(--pine);
+  font-size: var(--fs-14);
+}
+
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--sp-4);
+  padding: 10px 16px;
+  border-left: 2px solid var(--amber);
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+  font-size: var(--fs-14);
+}
+
+.dismiss {
+  color: var(--mist);
+  font-size: var(--fs-18);
+  line-height: 1;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-5);
+  margin-top: var(--sp-6);
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.card {
+  padding: var(--sp-6);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: #fff;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+
+.cardHead h2 {
+  font-size: var(--fs-18);
+  font-weight: 500;
+}
+
+.summary {
+  margin-bottom: var(--sp-3);
+  font-size: var(--fs-14);
+}
+
+.summary[data-state='ok'] {
+  color: #2f6b57;
+}
+
+.summary[data-state='degraded'] {
+  color: #8f3f2e;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-14);
+}
+
+.table th,
+.table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+}
+
+/* 状态与耗时不能折行：「可 / 用」「12 / ms」比对齐问题更像 bug */
+.table td {
+  white-space: nowrap;
+}
+
+/* 说明列是唯一允许折行的 */
+.table td.muted {
+  white-space: normal;
+}
+
+.table th {
+  color: var(--mist);
+  font-weight: 400;
+  font-size: var(--fs-12);
+}
+
+.num {
+  text-align: right;
+}
+
+.muted {
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.code {
+  padding: 2px 6px;
+  border-radius: var(--radius-md);
+  background: var(--mint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-12);
+}
+
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #b4533f;
+}
+
+.dot[data-ok='true'] {
+  background: #2f6b57;
+}
+
+.editRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.input {
+  width: 96px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--dawn);
+  font-size: var(--fs-14);
+}
+
+.input:focus {
+  border-color: var(--amber);
+  outline: none;
+}
+
+.filters {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.chip {
+  padding: 4px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.chip[data-active='true'] {
+  border-color: var(--pine);
+  color: var(--pine);
+}

@@ -1,0 +1,317 @@
+"""P4：agent 模式（模型自主工具调用）。"""
+
+from __future__ import annotations
+
+import time
+
+from contexts.medical_qa.application.executor.agent_executor import (
+    INSUFFICIENT_TEXT,
+    AgentExecutor,
+)
+from contexts.medical_qa.application.executor.base import ExecContext
+from contexts.medical_qa.application.tools import ToolOutcome
+from contexts.medical_qa.domain.errors import LLMUnavailableError
+from contexts.medical_qa.domain.model import (
+    Answer,
+    AnswerStatus,
+    Evidence,
+    EvidenceKind,
+    Route,
+    ToolRequest,
+    ToolTurn,
+)
+from contexts.medical_qa.domain.strategy.mode import Mode
+
+
+def ctx(text: str = "高血压吃什么药，哪个厂家生产") -> ExecContext:
+    return ExecContext(text=text, mode=Mode.AGENT)
+
+
+class ScriptedToolLLM:
+    available = True
+
+    def __init__(self, turns) -> None:
+        self.turns = list(turns)
+        self.calls = 0
+        self.timeouts: list[float | None] = []
+
+    def complete_with_tools(self, system, messages, tools, *, temperature=None, timeout_s=None):
+        self.calls += 1
+        self.timeouts.append(timeout_s)
+        if not self.turns:
+            return ToolTurn(content="")
+        item = self.turns.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class StubToolBox:
+    def __init__(self, outcomes: dict[str, ToolOutcome] | None = None) -> None:
+        self.outcomes = outcomes or {}
+        self.calls: list[tuple[str, dict]] = []
+
+    def specs(self):
+        return ({"type": "function", "function": {"name": "doc_search"}},)
+
+    def call(self, name, args):
+        self.calls.append((name, dict(args or {})))
+        return self.outcomes.get(name, ToolOutcome(text="工具结果"))
+
+
+GRAPH_EVIDENCE = Evidence(kind=EvidenceKind.GRAPH, title="高血压", detail="疾病-药品")
+DOC_EVIDENCE = Evidence(kind=EvidenceKind.DOCUMENT, title="指南", detail="[1] 第2页", source="a.pdf")
+
+CALL_TURN = ToolTurn(
+    content="",
+    calls=(ToolRequest(name="graph_template", args={"intent": "DISEASE_DRUG", "entity": "高血压"}, call_id="c1"),),
+)
+ANSWER_TURN = ToolTurn(content="高血压常用药包括硝苯地平，注意遵医嘱。")
+
+
+def make_executor(turns, outcomes=None, **kwargs) -> AgentExecutor:
+    return AgentExecutor(
+        ScriptedToolLLM(turns),
+        StubToolBox(outcomes),
+        **kwargs,
+    )
+
+
+# --- 正常路径 ---
+
+
+def test_one_tool_call_then_answer():
+    box_outcomes = {"graph_template": ToolOutcome(text="硝苯地平", evidence=(GRAPH_EVIDENCE,))}
+    executor = AgentExecutor(
+        ScriptedToolLLM([CALL_TURN, ANSWER_TURN]), StubToolBox(box_outcomes)
+    )
+    answer = executor.run(ctx())
+    assert answer.status is AnswerStatus.OK
+    assert answer.route is Route.AGENT
+    assert answer.mode == "agent"
+    assert len(answer.trace) == 1
+    assert answer.trace[0].tool == "graph_template"
+    assert answer.trace[0].ok is True
+    assert answer.evidence[0].kind is EvidenceKind.GRAPH
+    assert "硝苯地平" in answer.text
+
+
+def test_direct_answer_without_tools():
+    executor = make_executor([ANSWER_TURN])
+    answer = executor.run(ctx())
+    assert answer.status is AnswerStatus.OK
+    assert answer.trace == ()
+    assert answer.evidence == ()
+
+
+def test_two_tool_calls_are_recorded_in_order():
+    turn = ToolTurn(
+        content="",
+        calls=(
+            ToolRequest(name="graph_template", args={"intent": "DISEASE_DRUG", "entity": "高血压"}, call_id="c1"),
+            ToolRequest(name="drug_producer", args={"drug": "硝苯地平"}, call_id="c2"),
+        ),
+    )
+    outcomes = {
+        "graph_template": ToolOutcome(text="硝苯地平", evidence=(GRAPH_EVIDENCE,)),
+        "drug_producer": ToolOutcome(text="某制药厂", evidence=(GRAPH_EVIDENCE,)),
+    }
+    executor = AgentExecutor(ScriptedToolLLM([turn, ANSWER_TURN]), StubToolBox(outcomes))
+    answer = executor.run(ctx())
+    assert [call.tool for call in answer.trace] == ["graph_template", "drug_producer"]
+    # 同名同类型证据去重
+    assert len(answer.evidence) == 1
+
+
+def test_evidence_is_deduped_and_capped():
+    outcomes = {
+        "graph_template": ToolOutcome(text="x", evidence=(GRAPH_EVIDENCE, DOC_EVIDENCE)),
+        "doc_search": ToolOutcome(text="y", evidence=(DOC_EVIDENCE,)),
+    }
+    turn = ToolTurn(
+        content="",
+        calls=(
+            ToolRequest(name="graph_template", args={}, call_id="c1"),
+            ToolRequest(name="doc_search", args={}, call_id="c2"),
+        ),
+    )
+    executor = AgentExecutor(ScriptedToolLLM([turn, ANSWER_TURN]), StubToolBox(outcomes))
+    answer = executor.run(ctx())
+    assert len(answer.evidence) == 2
+
+
+# --- 预算 ---
+
+
+def test_step_budget_is_enforced():
+    turns = [CALL_TURN for _ in range(10)]
+    outcomes = {"graph_template": ToolOutcome(text="硝苯地平", evidence=(GRAPH_EVIDENCE,))}
+    executor = AgentExecutor(ScriptedToolLLM(turns), StubToolBox(outcomes), max_steps=2)
+    answer = executor.run(ctx())
+    assert executor._llm.calls == 2
+    assert any("步数上限" in note for note in answer.notes)
+    # 没有最终正文时用检索结果摘要兜底
+    assert answer.status is AnswerStatus.OK
+    assert "高血压" in answer.text
+
+
+def test_tool_call_budget_is_enforced():
+    turns = [
+        ToolTurn(content="", calls=(ToolRequest(name="doc_search", args={}, call_id=f"c{i}"),))
+        for i in range(10)
+    ]
+    executor = make_executor(turns, max_steps=10, max_tool_calls=2)
+    answer = executor.run(ctx())
+    assert len(answer.trace) == 2
+    assert any("工具调用上限" in note for note in answer.notes)
+
+
+def test_timeout_stops_loop():
+    # 预算为 0 表示"一开始就超时"：循环必须先检查预算再调模型
+    turns = [CALL_TURN for _ in range(10)]
+    executor = make_executor(turns, max_steps=10, timeout_s=0.0)
+    answer = executor.run(ctx())
+    assert any("时间上限" in note for note in answer.notes)
+    assert answer.trace == ()
+    assert executor._llm.calls == 0
+
+
+def test_remaining_budget_is_passed_to_model():
+    """单次模型调用必须带上剩余预算，否则它能突破总时限。"""
+    executor = make_executor([ANSWER_TURN], timeout_s=12.0)
+    executor.run(ctx())
+    passed = executor._llm.timeouts[0]
+    assert passed is not None
+    assert 0 < passed <= 12.0
+
+
+def test_budget_exhausted_call_is_not_treated_as_llm_down():
+    """调用超时若发生在预算耗尽时，应基于已有结果作答，而不是回退到 DAG。"""
+
+    class SlowRaisingLLM(ScriptedToolLLM):
+        def complete_with_tools(self, system, messages, tools, *, temperature=None, timeout_s=None):
+            self.calls += 1
+            self.timeouts.append(timeout_s)
+            time.sleep(1.2)
+            raise LLMUnavailableError("timeout")
+
+    class ExplodingFallback:
+        def run(self, ctx):  # pragma: no cover - 不该被调用
+            raise AssertionError("fallback should not run when budget is the cause")
+
+    executor = AgentExecutor(
+        SlowRaisingLLM([]),
+        StubToolBox(),
+        fallback=ExplodingFallback(),
+        max_steps=4,
+        timeout_s=1.0,
+    )
+    answer = executor.run(ctx())
+    assert any("超时" in note or "时间上限" in note for note in answer.notes)
+    assert answer.status is AnswerStatus.INSUFFICIENT
+
+
+def test_llm_down_still_falls_back_when_budget_remains():
+    class ExplodingFallback:
+        def __init__(self):
+            self.calls = 0
+
+        def run(self, ctx):
+            self.calls += 1
+            return Answer(text="回退答案", status=AnswerStatus.OK)
+
+    fallback = ExplodingFallback()
+    executor = AgentExecutor(
+        ScriptedToolLLM([LLMUnavailableError("network down")]),
+        StubToolBox(),
+        fallback=fallback,
+        timeout_s=30.0,
+    )
+    answer = executor.run(ctx())
+    assert fallback.calls == 1
+    assert answer.text == "回退答案"
+
+
+# --- 失败与回退 ---
+
+
+def test_failed_tool_is_recorded():
+    outcomes = {"graph_template": ToolOutcome(text="错误：不可用", ok=False, note="graph_unavailable")}
+    executor = AgentExecutor(ScriptedToolLLM([CALL_TURN, ANSWER_TURN]), StubToolBox(outcomes))
+    answer = executor.run(ctx())
+    assert answer.trace[0].ok is False
+    assert answer.trace[0].note == "graph_unavailable"
+    assert any("工具调用失败" in note for note in answer.notes)
+
+
+def test_llm_failure_falls_back():
+    class Fallback:
+        def run(self, ctx):
+            return Answer(
+                text="回退答案",
+                status=AnswerStatus.OK,
+                route=Route.AGENT,
+                evidence=(GRAPH_EVIDENCE,),
+            )
+
+    executor = AgentExecutor(
+        ScriptedToolLLM([LLMUnavailableError("down")]),
+        StubToolBox(),
+        fallback=Fallback(),
+    )
+    answer = executor.run(ctx())
+    assert answer.text == "回退答案"
+    assert answer.mode == "agent"
+    assert any("回退" in note for note in answer.notes)
+    assert "agent" in answer.timings
+
+
+def test_missing_llm_falls_back_immediately():
+    class Fallback:
+        def run(self, ctx):
+            return Answer(text="回退答案", status=AnswerStatus.OK)
+
+    executor = AgentExecutor(None, StubToolBox(), fallback=Fallback())
+    answer = executor.run(ctx())
+    assert answer.text == "回退答案"
+
+
+def test_no_llm_and_no_fallback_is_error():
+    executor = AgentExecutor(None, StubToolBox(), fallback=None)
+    answer = executor.run(ctx())
+    assert answer.status is AnswerStatus.ERROR
+
+
+def test_nothing_found_is_insufficient():
+    executor = make_executor([ToolTurn(content="")], max_steps=1)
+    answer = executor.run(ctx())
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert answer.text == INSUFFICIENT_TEXT
+
+
+def test_dag_fallback_wraps_agent_answer():
+    from contexts.medical_qa.application.executor.agent_executor import DagFallback
+
+    class StubAgent:
+        def answer(self, question, classification):
+            return Answer(text="DAG 答案", status=AnswerStatus.OK, evidence=(GRAPH_EVIDENCE,))
+
+    class StubLinker:
+        def link(self, text):
+            return []
+
+    class StubClassifier:
+        def classify(self, question):
+            from contexts.medical_qa.domain.intent.classifier import Classification
+            from contexts.medical_qa.domain.intent.taxonomy import Intent
+
+            return Classification(Intent.DISEASE_SYMPTOM, 0.9)
+
+    executor = AgentExecutor(
+        None,
+        StubToolBox(),
+        fallback=DagFallback(StubLinker(), StubClassifier(), StubAgent()),
+    )
+    answer = executor.run(ctx())
+    assert answer.text == "DAG 答案"
+    assert answer.mode == "agent"

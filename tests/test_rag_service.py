@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+from contexts.medical_qa.application.rag_service import RagAnswerService
+from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
+from contexts.medical_qa.domain.model import AnswerStatus, DocumentChunk, DocumentHit, Route
+from contexts.medical_qa.domain.rag.retriever import RetrievalResult
+from tests.fake_ports import FakeLLM
+
+
+class StubRetriever:
+    def __init__(self, hits):
+        self.hits = hits
+        self.queries: list[str] = []
+
+    def search(self, query: str, *, top_k: int | None = None):
+        self.queries.append(query)
+        return self.hits[: top_k or len(self.hits)]
+
+
+def make_hit(chunk_id: str = "c1", text: str | None = None, page: int = 2) -> DocumentHit:
+    return DocumentHit(
+        chunk=DocumentChunk(
+            chunk_id=chunk_id,
+            text=text or "高血压患者应限制食盐摄入，每日不超过五克，并保持规律运动。",
+            source="doc.pdf",
+            page=page,
+            title="高血压管理",
+        ),
+        score=0.8,
+        retriever="fused",
+    )
+
+
+# --- fact guard ---
+def test_grounded_answer_has_no_note():
+    report = check_grounding(
+        "高血压患者应限制食盐摄入，每日不超过五克。",
+        ["高血压患者应限制食盐摄入，每日不超过五克，并保持规律运动。"],
+    )
+    assert report.note is None
+    assert report.covered_ratio > 0.5
+
+
+def test_fabricated_sentence_is_flagged():
+    report = check_grounding(
+        "高血压可以通过手术彻底根治并且永不复发。",
+        ["高血压患者应限制食盐摄入，并保持规律运动。"],
+    )
+    assert report.note
+    assert report.unsupported
+
+
+def test_empty_context_is_not_supported():
+    assert check_grounding("任意回答内容。", []).note
+
+
+# --- rag service ---
+def test_rag_with_llm_returns_cited_answer():
+    llm = FakeLLM("高血压患者需要限制食盐摄入，每日不超过五克[1]。同时应保持规律运动[1]。")
+    service = RagAnswerService(StubRetriever([make_hit()]), llm, top_k=4)
+    answer = service.answer("高血压平时要注意什么")
+    assert answer.status is AnswerStatus.OK
+    assert answer.route is Route.RAG
+    assert "[1]" in answer.text
+    assert answer.evidence[0].kind.value == "document"
+    assert "第2页" in answer.evidence[0].detail
+
+
+def test_rag_without_hits_is_insufficient():
+    answer = RagAnswerService(StubRetriever([]), FakeLLM("x")).answer("未知问题")
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert "没有找到" in answer.text
+
+
+def test_rag_falls_back_to_extractive_when_llm_unavailable():
+    service = RagAnswerService(StubRetriever([make_hit()]), FakeLLM("x", available=False))
+    answer = service.answer("高血压饮食注意什么")
+    assert answer.status is AnswerStatus.DEGRADED
+    assert "[1]" in answer.text
+    assert "资料原文摘录" in answer.text
+
+
+def test_rag_degrades_when_llm_raises():
+    service = RagAnswerService(StubRetriever([make_hit()]), FakeLLM(raises=RuntimeError("500")))
+    answer = service.answer("高血压饮食注意什么")
+    assert answer.status is AnswerStatus.DEGRADED
+    assert "500" not in answer.text
+
+
+def test_rag_appends_grounding_note_for_unsupported_claims():
+    llm = FakeLLM("高血压需要长期服用进口特效药才能控制，并且可以完全治愈[1]。")
+    service = RagAnswerService(StubRetriever([make_hit()]), llm)
+    answer = service.answer("高血压能治好吗")
+    assert "未能" in answer.text
+    assert answer.status is AnswerStatus.OK
+
+
+def test_rag_removes_citations_without_documents():
+    llm = FakeLLM("高血压患者应限制食盐摄入[1]，并保持规律运动[5]。")
+    service = RagAnswerService(StubRetriever([make_hit()]), llm)
+    answer = service.answer("高血压平时要注意什么")
+    assert "[1]" in answer.text
+    assert "[5]" not in answer.text
+    assert "已移除 1 处无效的文献引用标注" in answer.text
+
+
+def test_evidence_covers_cited_index_beyond_limit():
+    hits = [make_hit(chunk_id=f"c{i}", page=i) for i in range(1, 4)]
+    llm = FakeLLM("高血压患者应限制食盐摄入，并保持规律运动[2]。")
+    service = RagAnswerService(StubRetriever(hits), llm, evidence_limit=1)
+    answer = service.answer("高血压平时要注意什么")
+    assert len(answer.evidence) == 2
+    assert "[2]" in answer.evidence[1].detail
+
+
+# --- 12.2 检索故障不能被说成「没有资料」---
+
+
+class ReportedRetriever:
+    """带故障报告的检索器，用来模拟单路/双路失败。"""
+
+    def __init__(self, hits=(), failed=()):
+        self.hits = tuple(hits)
+        self.failed = tuple(failed)
+
+    def retrieve(self, query: str, *, top_k: int | None = None) -> RetrievalResult:
+        return RetrievalResult(hits=self.hits, failed=self.failed)
+
+    def search(self, query: str, *, top_k: int | None = None):
+        return list(self.hits)
+
+
+def test_retrieval_fully_down_is_error_not_insufficient():
+    service = RagAnswerService(ReportedRetriever(failed=("dense", "sparse")), FakeLLM("x"))
+    answer = service.answer("高血压平时要注意什么")
+    assert answer.status is AnswerStatus.ERROR
+    assert answer.degraded is True
+    assert "没有找到" not in answer.text
+    assert "暂时不可用" in answer.text
+    assert "向量检索与关键词检索均不可用" in answer.notes
+
+
+def test_single_channel_failure_keeps_answer_but_marks_degraded():
+    service = RagAnswerService(ReportedRetriever([make_hit()], failed=("sparse",)), FakeLLM("高血压需限盐[1]。"))
+    answer = service.answer("高血压平时要注意什么")
+    assert answer.status is AnswerStatus.OK
+    assert answer.degraded is True
+    assert "关键词检索不可用，已降级为向量检索" in answer.text
+
+
+# --- 12.5 依据检查失败不得阻断问答 ---
+
+
+def test_grounding_check_crash_does_not_block(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("checker exploded")
+
+    monkeypatch.setattr("contexts.medical_qa.application.rag_service.check_grounding", boom)
+    service = RagAnswerService(StubRetriever([make_hit()]), FakeLLM("高血压患者应限制食盐[1]。"))
+    answer = service.answer("高血压平时要注意什么")
+    assert answer.status is AnswerStatus.OK
+    assert "高血压患者应限制食盐" in answer.text
+    assert "本次未能完成回答依据核对" in answer.text
+    # 不得因为检查没跑完就声称已核实
+    assert "已核实" not in answer.text
+    assert "checker exploded" not in answer.text
+

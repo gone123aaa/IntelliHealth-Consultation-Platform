@@ -1,0 +1,27 @@
+# 核心运行时依赖（ai0923 环境）
+langchain>=1.0
+langchain-core>=1.0
+langchain-openai>=1.0
+langchain-huggingface>=1.0
+langchain-milvus>=0.4
+langgraph>=1.0
+openai>=1.0
+neo4j>=5.20
+pydantic>=2.7
+pydantic-settings>=2.0
+sentence-transformers>=3.0
+pymilvus>=2.5
+milvus-lite>=2.4
+fastapi>=0.110
+uvicorn>=0.30
+python-dotenv>=1.0
+
+# 文档处理与检索
+pymupdf>=1.24
+jieba>=0.42
+rank-bm25>=0.2
+
+# 开发与测试
+pytest>=8.0
+pytest-asyncio>=0.23
+httpx>=0.27

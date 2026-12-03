@@ -1,0 +1,267 @@
+"""开放式问答用例：检索 → 生成 → 依据检查 → 引用。
+
+职责：
+- 对开放式问题执行混合检索，并在有 LLM 时生成带引用的回答。
+- LLM 不可用时退化为资料摘录；无召回时返回依据不足。
+- 清洗无效引用、检查回答依据，并把提示追加到正文。
+
+主要定义：
+- 常量：MAX_ANSWER_CHARS。
+- 协议：RetrieverLike。
+- 类：RagAnswerService。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import replace
+from typing import Protocol, Sequence
+
+from contexts.medical_qa.domain.errors import DomainError
+from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
+from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
+from contexts.medical_qa.domain.model import (
+    Answer,
+    AnswerStatus,
+    DocumentHit,
+    Evidence,
+    EvidenceKind,
+    Route,
+)
+from contexts.medical_qa.domain.ports import LLMPort
+from contexts.medical_qa.domain.rag.citation import cited_indices, sanitize_citations
+from contexts.medical_qa.domain.rag.prompt import INSUFFICIENT_ANSWER, RAG_SYSTEM, build_user_prompt
+from contexts.medical_qa.domain.rag.retriever import RetrievalResult, degradation_notes, retrieve_detailed
+
+logger = logging.getLogger(__name__)
+
+MAX_ANSWER_CHARS = 900
+
+# 两路检索都失败时的文案：说「服务不可用」，不说「没有资料」（需求 12.2）
+RETRIEVAL_DOWN_ANSWER = "资料检索暂时不可用，无法为您查找依据，请稍后再试。"
+
+
+class RetrieverLike(Protocol):
+    """检索器的结构化协议，便于测试注入假实现。"""
+
+    def search(self, query: str, *, top_k: int | None = None) -> list[DocumentHit]:
+        """执行检索。
+
+        Args:
+            query: 检索文本。
+            top_k: 覆盖默认返回条数。
+
+        Returns:
+            命中列表；无结果时返回空列表。
+        """
+        ...
+
+
+class RagAnswerService:
+    """开放式问答用例。
+
+    Attributes:
+        _retriever: 检索器。
+        _llm: 大模型端口（可为 None）。
+        _top_k: 检索条数。
+        _evidence_limit: 默认返回的证据条数。
+    """
+
+    def __init__(
+        self,
+        retriever: RetrieverLike,
+        llm: LLMPort | None,
+        *,
+        top_k: int = 6,
+        evidence_limit: int = 3,
+    ) -> None:
+        """初始化开放式问答用例。
+
+        Args:
+            retriever: 检索器。
+            llm: 大模型端口，None 表示只做资料摘录。
+            top_k: 检索条数。
+            evidence_limit: 默认证据条数。
+        """
+        self._retriever = retriever
+        self._llm = llm
+        self._top_k = top_k
+        self._evidence_limit = evidence_limit
+
+    def answer(self, question: str) -> Answer:
+        """回答一个开放式问题。
+
+        Args:
+            question: 用户原始问题。
+
+        Returns:
+            带证据与提示的 Answer；无召回为 `insufficient`，检索整体不可用为 `error`。
+        """
+        started = time.perf_counter()
+        try:
+            result = retrieve_detailed(self._retriever, question, top_k=self._top_k)
+        except DomainError as exc:
+            logger.warning("retrieval failed: %s", exc.code)
+            result = RetrievalResult(hits=(), failed=("dense", "sparse"))
+
+        # 检索阶段耗时：与生成阶段分开，供响应体 timings 使用
+        retrieve_ms = int((time.perf_counter() - started) * 1000)
+        hits = list(result.hits)
+        retrieval_notes = degradation_notes(result.failed)
+
+        # 两路检索都挂了：这是服务故障，不能对用户说「没有找到资料」（需求 12.2）
+        if result.unavailable:
+            return replace(
+                Answer(
+                    text=RETRIEVAL_DOWN_ANSWER,
+                    status=AnswerStatus.ERROR,
+                    route=Route.RAG,
+                    notes=tuple(retrieval_notes),
+                ),
+                disclaimer=DISCLAIMER,
+                degraded=True,
+                elapsed_ms=retrieve_ms,
+                timings={"retrieve": retrieve_ms},
+            )
+
+        # 没有任何召回：明确说明资料不足，不编造
+        if not hits:
+            return replace(
+                Answer(
+                    text=INSUFFICIENT_ANSWER,
+                    status=AnswerStatus.INSUFFICIENT,
+                    route=Route.RAG,
+                    notes=tuple(retrieval_notes),
+                ),
+                disclaimer=DISCLAIMER,
+                degraded=bool(retrieval_notes),
+                elapsed_ms=retrieve_ms,
+                timings={"retrieve": retrieve_ms},
+            )
+
+        used_llm = False
+        if self._llm is not None and getattr(self._llm, "available", False):
+            try:
+                text = self._llm.complete(RAG_SYSTEM, build_user_prompt(question, hits), temperature=0.2)
+                text = self._clean(text)
+                used_llm = True
+            except Exception as exc:
+                # 生成失败退化为摘录，不把异常暴露给用户
+                logger.warning("rag generation failed: %s", type(exc).__name__)
+                text = self._extractive(hits)
+        else:
+            text = self._extractive(hits)
+
+        status = AnswerStatus.OK if used_llm else AnswerStatus.DEGRADED
+        notes: list[str] = list(retrieval_notes)
+        if not used_llm:
+            notes.append("回答生成组件不可用，以上为资料原文摘录。")
+
+        text = self._apply_checks(text, hits, notes)
+
+        text = text.strip()
+        if notes:
+            text = f"{text}\n\n（{' '.join(notes)}）"
+
+        # 引用到第几条，evidence 就至少给到第几条
+        cited = cited_indices(text, len(hits))
+        evidence_count = min(max(self._evidence_limit, max(cited, default=0)), len(hits))
+
+        return replace(
+            Answer(
+                text=text[: MAX_ANSWER_CHARS + 120],
+                status=status,
+                route=Route.RAG,
+                evidence=self._evidence(hits, evidence_count),
+            ),
+            disclaimer=DISCLAIMER,
+            degraded=not used_llm or bool(retrieval_notes),
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
+            timings={
+                "retrieve": retrieve_ms,
+                "compose": max(0, int((time.perf_counter() - started) * 1000) - retrieve_ms),
+            },
+        )
+
+    # --- 内部 ---
+    @staticmethod
+    def _apply_checks(text: str, hits: Sequence[DocumentHit], notes: list[str]) -> str:
+        """清洗引用并核对依据（需求 12.5）。
+
+        检查过程本身失败**不得阻断问答**：吞掉异常，改为在 notes 里说明「未能核对」。
+        也因此不能对外声称回答已经过可靠性确认。
+
+        Args:
+            text: 待检查的正文。
+            hits: 召回结果。
+            notes: 需要追加说明的列表。
+
+        Returns:
+            清洗后的正文；检查失败时返回原文。
+        """
+        try:
+            check = sanitize_citations(text, len(hits))
+            text = check.text
+            if check.invalid:
+                notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注。")
+            report = check_grounding(text, [hit.chunk.text for hit in hits])
+            if report.note:
+                notes.append(report.note)
+        except Exception:
+            logger.warning("grounding check failed", exc_info=True)
+            notes.append("本次未能完成回答依据核对，请谨慎参考。")
+        return text
+    @staticmethod
+    def _clean(text: str) -> str:
+        """清理模型输出中的代码块标记与多余前缀。
+
+        Args:
+            text: 模型原始输出。
+
+        Returns:
+            去掉外层反引号、「根据参考资料」前缀后的正文（截断到 900 字）。
+        """
+        cleaned = text.strip().strip("`").strip()
+        cleaned = cleaned.replace("根据参考资料", "").strip()
+        if cleaned.startswith("（") and cleaned.endswith("）"):
+            cleaned = cleaned[1:-1]
+        return cleaned[:MAX_ANSWER_CHARS]
+
+    @staticmethod
+    def _extractive(hits: Sequence[DocumentHit]) -> str:
+        """从最佳命中中摘录一段原文作为降级回答。
+
+        Args:
+            hits: 召回结果（非空）。
+
+        Returns:
+            带 [1] 标记的摘录文本。
+        """
+        top = hits[0]
+        snippet = top.chunk.text.strip().replace("\n", " ")
+        if len(snippet) > 220:
+            snippet = snippet[:220].rstrip() + "…"
+        return f"现有资料中与该问题最相关的内容如下：[1] {snippet}"
+
+    def _evidence(self, hits: Sequence[DocumentHit], limit: int) -> tuple[Evidence, ...]:
+        """把召回结果转换为证据列表。
+
+        Args:
+            hits: 召回结果。
+            limit: 最多返回的证据条数。
+
+        Returns:
+            文档证据元组，编号与正文引用一致。
+        """
+        items: list[Evidence] = []
+        for index, hit in enumerate(hits[:limit], start=1):
+            items.append(
+                Evidence(
+                    kind=EvidenceKind.DOCUMENT,
+                    title=hit.chunk.title or hit.chunk.source,
+                    detail=f"[{index}] 第{hit.chunk.page}页",
+                    source=hit.chunk.source,
+                )
+            )
+        return tuple(items)

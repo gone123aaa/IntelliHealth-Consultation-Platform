@@ -1,0 +1,418 @@
+"""agent 模式的执行器：模型自主决定调用哪些工具、按什么顺序。
+
+职责：
+- 跑一个受限的工具调用循环（步数 / 调用次数 / 总超时三重预算）。
+- 把每轮工具调用记进 `trace`，与证据一起回填给响应。
+- 模型不可用或不支持工具调用时，回退到 `agent.py` 的 LangGraph 确定性编排。
+
+主要定义：
+- 常量：SYSTEM / INSUFFICIENT_TEXT。
+- 类：DagFallback（把 MultiHopAgent 适配成执行器）、AgentExecutor。
+
+与 graph/hybrid 的唯一差别是「谁决定调用顺序」：这里由模型决定。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import replace
+from typing import Any
+
+from contexts.medical_qa.application.executor.base import ExecContext, LinkerLike
+from contexts.medical_qa.application.tools import ToolBox
+from contexts.medical_qa.domain.errors import DomainError, LLMUnavailableError
+from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
+from contexts.medical_qa.domain.intent.classifier import IntentClassifier
+from contexts.medical_qa.domain.model import (
+    Answer,
+    AnswerStatus,
+    Evidence,
+    Question,
+    Route,
+    ToolCall,
+    ToolTurn,
+)
+from contexts.medical_qa.domain.ports import ToolCallingPort
+
+logger = logging.getLogger(__name__)
+
+SYSTEM = """你是大健康知识助手，可以调用工具查询知识图谱与文献资料。
+
+规则：
+1. 先用图谱确认实体与关系，需要细节时再检索文献；
+2. 用户问到厂家/生产商时使用 drug_producer；
+3. 预定义关系不足以表达、但图谱能回答时使用 nl2cypher；
+4. 最多调用 4 次工具；信息足够就停止调用并直接作答；
+5. 不编造，资料没有的内容不写；不做诊断或处方结论；
+6. 回答 3-6 句、不超过 300 字，只输出正文，不要 Markdown。
+"""
+
+INSUFFICIENT_TEXT = "未能从图谱或文献中获取有效信息，请换一种问法。"
+
+# 剩余预算低于这个值就不再发起模型调用：一次调用至少要留这么久才有意义
+MIN_CALL_SECONDS = 1.0
+
+
+class DagFallback:
+    """把 LangGraph 确定性编排适配成执行器。
+
+    Attributes:
+        _linker: 实体链接器。
+        _classifier: 意图分类器。
+        _agent: 多跳 Agent（`MultiHopAgent`）。
+    """
+
+    def __init__(self, linker: LinkerLike, classifier: IntentClassifier, agent) -> None:
+        """装配回退链路。
+
+        Args:
+            linker: 实体链接器。
+            classifier: 意图分类器。
+            agent: 具备 `answer(question, classification)` 的编排器。
+        """
+        self._linker = linker
+        self._classifier = classifier
+        self._agent = agent
+
+    def run(self, ctx: ExecContext) -> Answer:
+        """执行确定性多跳编排。
+
+        Args:
+            ctx: 执行上下文。
+
+        Returns:
+            补齐模式标记的 Answer。
+        """
+        question = Question(original=ctx.text)
+        question = question.with_entities(self._linker.link(question.normalized))
+        classification = self._classifier.classify(question)
+        answer = self._agent.answer(question, classification)
+        return replace(answer, mode=ctx.mode.value)
+
+
+class AgentExecutor:
+    """工具调用执行器。
+
+    Attributes:
+        _llm: 支持工具调用的模型端口（可为 None）。
+        _toolbox: 工具集合。
+        _fallback: 回退执行器（可为 None）。
+        _max_steps: 模型轮数上限。
+        _max_tool_calls: 工具调用总次数上限。
+        _timeout_s: 总超时秒数。
+    """
+
+    def __init__(
+        self,
+        llm: ToolCallingPort | None,
+        toolbox: ToolBox,
+        *,
+        fallback: DagFallback | None = None,
+        max_steps: int = 4,
+        max_tool_calls: int = 6,
+        timeout_s: float = 20.0,
+    ) -> None:
+        """装配执行器。
+
+        Args:
+            llm: 支持工具调用的模型端口，None 表示直接走回退。
+            toolbox: 工具集合。
+            fallback: 回退执行器。
+            max_steps: 模型轮数上限。
+            max_tool_calls: 工具调用总次数上限。
+            timeout_s: 总超时秒数。
+        """
+        self._llm = llm
+        self._toolbox = toolbox
+        self._fallback = fallback
+        self._max_steps = max(1, int(max_steps))
+        self._max_tool_calls = max(1, int(max_tool_calls))
+        self._timeout_s = max(0.0, float(timeout_s))
+
+    def apply_overrides(self, *, timeout_s: float | None = None, max_steps: int | None = None) -> None:
+        """在线更新运行参数（管理端配置热改）。
+
+        这两个值在每次 `run()` 时读取，因此改完立即生效，不必重启。
+
+        Args:
+            timeout_s: 新的总超时秒数；None 表示不改。
+            max_steps: 新的最大模型轮数；None 表示不改。
+        """
+        if timeout_s is not None:
+            self._timeout_s = max(0.0, float(timeout_s))
+        if max_steps is not None:
+            self._max_steps = max(1, int(max_steps))
+
+    # --- 对外 ---
+    def run(self, ctx: ExecContext) -> Answer:
+        """执行一次工具调用问答。
+
+        Args:
+            ctx: 执行上下文。
+
+        Returns:
+            带 trace 的 Answer。
+        """
+        started = time.perf_counter()
+        notes: list[str] = []
+        trace: list[ToolCall] = []
+        evidence: list[Evidence] = []
+
+        if self._llm is None or not getattr(self._llm, "available", False):
+            return self._fallback_answer(ctx, notes + ["模型不可用，已回退到固定多跳编排"], started)
+
+        messages: list[dict[str, Any]] = [{"role": "user", "content": ctx.text}]
+        content = ""
+        finished = False
+
+        for step in range(self._max_steps):
+            remaining = self._remaining(started)
+            if remaining <= MIN_CALL_SECONDS:
+                notes.append("已达时间上限，基于已获取的信息作答")
+                break
+            try:
+                turn = self._llm.complete_with_tools(
+                    SYSTEM,
+                    messages,
+                    list(self._toolbox.specs()),
+                    temperature=0.2,
+                    timeout_s=remaining,
+                )
+            except LLMUnavailableError as exc:
+                logger.warning("agent tool loop failed at step %d: %s", step, exc.detail)
+                if self._remaining(started) <= MIN_CALL_SECONDS:
+                    # 是预算耗尽导致的超时，不是模型不可用：用已有结果作答
+                    notes.append("模型调用超时，基于已获取的信息作答")
+                    break
+                return self._fallback_answer(
+                    ctx, notes + ["工具调用不可用，已回退到固定多跳编排"], started
+                )
+
+            if not turn.calls:
+                content = turn.content
+                finished = True
+                break
+
+            messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes))
+
+        if not finished:
+            notes.append("已达步数上限，基于已获取的信息作答")
+
+        elapsed = _ms(started)
+        if not content.strip():
+            titles = [item.title for item in evidence]
+            if titles:
+                content = f"根据检索到的信息：{'、'.join(dict.fromkeys(titles))}。"
+                notes.append("模型未给出正文，已用检索结果摘要代替")
+            else:
+                return self._answer(
+                    ctx,
+                    INSUFFICIENT_TEXT,
+                    AnswerStatus.INSUFFICIENT,
+                    timings={"agent": elapsed},
+                    notes=notes,
+                    trace=trace,
+                )
+
+        if any(not call.ok for call in trace):
+            notes.append(f"有 {sum(1 for call in trace if not call.ok)} 次工具调用失败")
+
+        return self._answer(
+            ctx,
+            content.strip(),
+            AnswerStatus.OK,
+            timings={"agent": elapsed},
+            notes=notes,
+            evidence=tuple(_dedupe(evidence)),
+            trace=trace,
+        )
+
+    # --- 内部 ---
+    def _remaining(self, started: float) -> float:
+        """返回本次执行剩余的时间预算。
+
+        Args:
+            started: perf_counter 起点。
+
+        Returns:
+            剩余秒数，可能为负。
+        """
+        return self._timeout_s - (time.perf_counter() - started)
+
+    def _tool_messages(
+        self,
+        ctx: ExecContext,
+        turn: ToolTurn,
+        trace: list[ToolCall],
+        evidence: list[Evidence],
+        notes: list[str],
+    ) -> list[dict[str, Any]]:
+        """执行本轮工具调用并构造回填给模型的消息。
+
+        Args:
+            ctx: 执行上下文。
+            turn: 本轮模型输出。
+            trace: 累积的调用轨迹。
+            evidence: 累积的证据。
+            notes: 累积的说明。
+
+        Returns:
+            追加到对话历史的消息列表（assistant + 若干 tool）。
+        """
+        calls_payload: list[dict[str, Any]] = []
+        results: list[tuple[str, str]] = []
+
+        for index, request in enumerate(turn.calls):
+            call_id = request.call_id or f"call_{len(trace)}_{index}"
+            if len(trace) >= self._max_tool_calls:
+                text = "已达工具调用上限，请基于已有信息作答。"
+                note = "budget_exhausted"
+                ok = False
+                notes.append("已达工具调用上限")
+            else:
+                started = time.perf_counter()
+                outcome = self._toolbox.call(request.name, request.args)
+                ok = outcome.ok
+                text = outcome.text
+                note = outcome.note
+                trace.append(
+                    ToolCall(
+                        tool=request.name,
+                        args=dict(request.args),
+                        ms=_ms(started),
+                        ok=ok,
+                        note=note,
+                    )
+                )
+                evidence.extend(outcome.evidence)
+
+            calls_payload.append(
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": request.name,
+                        "arguments": json.dumps(dict(request.args), ensure_ascii=False),
+                    },
+                }
+            )
+            results.append((call_id, text))
+
+        messages: list[dict[str, Any]] = [
+            {"role": "assistant", "content": turn.content or "", "tool_calls": calls_payload}
+        ]
+        messages.extend(
+            {"role": "tool", "tool_call_id": call_id, "content": text}
+            for call_id, text in results
+        )
+        return messages
+
+    def _fallback_answer(self, ctx: ExecContext, notes: list[str], started: float) -> Answer:
+        """走回退链路；没有回退时返回明确错误。
+
+        Args:
+            ctx: 执行上下文。
+            notes: 说明。
+            started: 计时起点。
+
+        Returns:
+            回退产物或错误 Answer。
+        """
+        if self._fallback is None:
+            return self._answer(
+                ctx,
+                "工具调用不可用，且没有可用的回退编排。",
+                AnswerStatus.ERROR,
+                timings={"agent": _ms(started)},
+                notes=notes,
+            )
+        try:
+            answer = self._fallback.run(ctx)
+        except DomainError as exc:
+            return self._answer(
+                ctx,
+                exc.user_message,
+                AnswerStatus.ERROR,
+                timings={"agent": _ms(started)},
+                notes=notes + [exc.code],
+            )
+        return replace(
+            answer,
+            mode=ctx.mode.value,
+            timings={"agent": _ms(started), **dict(answer.timings)},
+            notes=tuple(dict.fromkeys([*answer.notes, *notes])),
+        )
+
+    def _answer(
+        self,
+        ctx: ExecContext,
+        text: str,
+        status: AnswerStatus,
+        *,
+        timings: dict[str, int],
+        notes: list[str],
+        evidence: tuple[Evidence, ...] = (),
+        trace: list[ToolCall] | None = None,
+    ) -> Answer:
+        """构造工具调用模式的 Answer。
+
+        Args:
+            ctx: 执行上下文。
+            text: 正文。
+            status: 状态。
+            timings: 耗时。
+            notes: 说明。
+            evidence: 证据。
+            trace: 调用轨迹。
+
+        Returns:
+            填好公共字段的 Answer。
+        """
+        return Answer(
+            text=text,
+            status=status,
+            route=Route.AGENT,
+            evidence=evidence,
+            disclaimer=DISCLAIMER,
+            mode=ctx.mode.value,
+            timings=dict(timings),
+            notes=tuple(dict.fromkeys(note for note in notes if note)),
+            trace=tuple(trace or ()),
+        )
+
+
+def _dedupe(items: list[Evidence], limit: int = 6) -> list[Evidence]:
+    """按 (kind, title) 去重并截断证据。
+
+    Args:
+        items: 证据列表。
+        limit: 最多保留条数。
+
+    Returns:
+        去重后的证据列表。
+    """
+    seen: set[tuple[str, str]] = set()
+    unique: list[Evidence] = []
+    for item in items:
+        key = (item.kind.value, item.title)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+        if len(unique) >= limit:
+            break
+    return unique
+
+
+def _ms(started: float) -> int:
+    """计算自 started 起经过的毫秒数。
+
+    Args:
+        started: perf_counter 起点。
+
+    Returns:
+        非负毫秒数。
+    """
+    return int((time.perf_counter() - started) * 1000)

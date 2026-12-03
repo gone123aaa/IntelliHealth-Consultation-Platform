@@ -1,0 +1,213 @@
+# 大健康 AI 智能问述平台
+
+> 面向健康咨询场景的「有据可依」问答系统：同一句问题，可以只查文献、只查知识图谱，或两路融合；
+> 每条结论都能点回文献页码或图谱关系，答不了的时候会明说，而不是编一段。
+
+Python 3.13 · FastAPI · LangChain · Neo4j · Milvus Lite · BGE-M3 · React 18 · TypeScript
+
+![首页](screenshots/landing-hero-v4.png)
+
+## 这是什么
+
+健康咨询里最难的不是给建议，是建议被追问时还站得住。这个平台把三类东西接在一起：
+
+- **知识图谱**（Neo4j）：疾病、症状、药品、检查、饮食之间的结构关系，用来回答「是什么」；
+- **医学文献**（Milvus + BM25）：PDF 切片后的语义检索与关键词检索，用来回答「为什么」「依据在哪」；
+- **边界护栏**：检索全挂、依据不足、越权请求各有明确状态，不允许把服务故障说成「没有资料」。
+
+答案正文带 `[1] [2]` 引用标记，右栏列出对应证据；管理端还能看到每次提问的问题与回答原文，用来发现「答不了」的问题。
+
+## 三种回答模式
+
+| 模式 | 数据源 | 适合问什么 | 实测中位耗时 |
+| --- | --- | --- | --- |
+| `rag` 文献 | 仅 PDF 切片检索 | 指南怎么说、有什么机制、依据在哪 | 1–3 s |
+| `graph` 图谱 | 仅知识图谱（模板 Cypher + NL2Cypher 兜底） | 某病有哪些症状、某药治什么、两者什么关系 | < 1 s |
+| `hybrid` 双路 | 图谱 + 文献两段式融合 | 不确定该走哪一路时选它，最稳也最慢 | 3–5 s |
+
+> 第四种 `agent`（模型自主调用工具）已从界面与 HTTP 接口下线，实现与设计保留，恢复方式见
+> [`docs/07`](docs/07_四模式设计.md) 顶部说明。
+
+## 界面
+
+| 控制台 | 管理页 |
+| --- | --- |
+| ![控制台](screenshots/console-v4.png) | ![管理页](screenshots/admin-v4.png) |
+
+| 登录 | 被护栏拒绝时 |
+| --- | --- |
+| ![登录](screenshots/login-v4.png) | ![拒绝](screenshots/console-reject.png) |
+
+## 能力清单
+
+- **18 类固定问答**：疾病-症状 / 症状-疾病 / 病因 / 预防 / 治疗周期 / 治疗方式 / 治愈 / 易感人群 / 描述 / 并发症 / 忌吃 / 宜吃 / 食品-疾病 / 疾病-药品 / 药品-疾病 / 疾病-检查 / 检查-疾病。
+- **开放式 RAG**：BGE-M3 向量召回 + BM25 稀疏召回 + RRF 融合，LLM 生成并标注引用；引用编号越界会被清洗。
+- **可靠性护栏**：两路检索全挂 → `status=error`（不是「没有资料」）；单路降级 → `degraded=true` 并在 `meta.notes` 说明；处方/疗效类问题自动追加就诊指引。
+- **两级权限**：咨询人员（只用问答）与系统管理员（只用运维界面），HttpOnly + SameSite Cookie 会话，管理员调问答接口返回 403。
+- **运维能力**：健康浅检（产物在不在）与深度检测（真连库、加载索引、编码一次、调一次模型）；语料重建带进度、失败可见、成功后热重载 BM25；问答记录与异常日志分表。
+- **前端**：桌面优先（< 1100 px 显示门槛页），三种模式各自持有独立会话，参考问题常驻，右侧依据与正文引用联动。
+
+## 架构
+
+```
+contexts/medical_qa/
+├── interfaces/        FastAPI 路由、Pydantic 契约、会话鉴权、依赖装配（container）
+├── application/       问答用例、三种执行器、重建用例、Agent（已下线，代码保留）
+├── domain/            实体与关系模型、意图分类、Cypher 模板与校验、切片与检索、护栏文案
+└── infrastructure/    Neo4j / Milvus Lite / BM25 / BGE-M3 / DeepSeek / SQLite / 配置
+```
+
+依赖方向固定为 `interfaces → application → domain ← infrastructure`，**domain 不 import 任何 SDK**，外部实现通过 `domain/ports.py` 注入。
+
+一次 `/v1/chat` 的路径：
+
+```
+Cookie 会话校验 → QAService（模式解析 + 缓存 + 单飞）
+    → RagExecutor / GraphExecutor / HybridExecutor
+        → HybridRetriever（向量 + BM25 + RRF）｜ Neo4j Cypher（模板优先，NL2Cypher 需 7 项只读校验）
+    → 依据检查与引用清洗 → 统一的 Answer（status / evidence / meta）
+→ 写一条问答记录（失败不影响回答）→ ChatResponse
+```
+
+## 快速开始
+
+### 0. 前置
+
+- Python 3.11+（本项目在 3.13 上跑测试）
+- Node.js 20+（本项目在 24 上构建）
+- Neo4j 5.x（本地或容器）
+- 约 2 GB 磁盘给 BGE-M3 模型
+
+### 1. 装依赖
+
+```bash
+python -m venv .venv
+. .venv/Scripts/activate        # Windows；macOS/Linux 用 source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 2. 配置
+
+```bash
+cp .env.example .env
+```
+
+至少要改四个值：`DEEPSEEK_API_KEY`、`NEO4J_PASSWORD`、`AUTH_USERS`、`AUTH_JWT_SECRET`。
+完整说明见 [`.env.example`](.env.example)。
+
+### 3. 准备数据（不随仓库分发）
+
+| 内容 | 放哪里 | 用途 |
+| --- | --- | --- |
+| 文献 PDF | `data/大健康资料文档/` | 向量化与 BM25 的语料 |
+| BGE-M3 模型 | `models/bge-m3/` | 本地嵌入，默认 CPU |
+| 图谱种子 | `data/medical.json` | 写入 Neo4j 的实体与关系 |
+
+```bash
+# 建立向量索引与 BM25 索引（首次约 30 分钟 / 1277 块，取决于机器）
+python -m contexts.medical_qa.cli ingest --reset
+
+# 写入图谱种子（可选，已有图谱数据可跳过）
+python -m contexts.medical_qa.infrastructure.demo_03_build_graph
+```
+
+### 4. 启动
+
+```bash
+# 后端（默认 http://127.0.0.1:8000，接口文档 /docs）
+python main.py
+
+# 前端（另开一个终端，默认 http://localhost:5173）
+cd frontend
+npm install
+npm run dev
+```
+
+前端通过 Vite 代理把 `/v1`、`/health` 转给 `127.0.0.1:8000`，所以从 5173 打开即可，不要直接开 8000。
+
+### 5. 登录
+
+账号来自 `.env` 的 `AUTH_USERS`，格式 `名字:口令:角色`，角色只有 `user`（咨询人员）和 `admin`（系统管理员）。
+登录页底部有一块「演示账号（点击填入）」，**那是写死在前端代码里的文案**，请改成你自己的账号，或直接删掉那一段。
+
+## 目录结构
+
+```
+.
+├── main.py                    ASGI 入口：加载配置、暴露 app
+├── contexts/medical_qa/       DDD 四层实现（见上）
+├── frontend/                  React 18 + Vite + TypeScript
+│   ├── src/routes/            Landing / Login / Console / Admin
+│   ├── src/lib/               接口封装、会话、类型、示例问题、历史
+│   ├── public/media/          视频与图片（Pexels，见 ASSETS.md）
+│   └── src/assets/fonts/      Noto Sans SC 分片（OFL）
+├── tests/                     pytest：单元 + 契约 + 集成
+├── scripts/                   评测、字体抓取、素材处理、命令行提问
+├── dict/                      实体别名词表
+├── docs/                      设计与契约文档
+└── screenshots/               界面截图
+```
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/v1/chat` | 问答；`mode` 取 `auto`/`rag`/`graph`/`hybrid` |
+| POST | `/v1/auth/login` · `/v1/auth/logout` · `GET /v1/auth/me` | 会话 |
+| GET | `/health` | 依赖健康检查（浅检） |
+| GET | `/v1/admin/health` · `POST /v1/admin/health/deep` | 运维视图 / 真实调用检测 |
+| GET · PATCH | `/v1/admin/config` | 运行配置（仅 `hybrid_doc_top_k` 可在线改） |
+| GET · POST | `/v1/admin/reindex` | 语料重建（异步，带进度与上次构建信息） |
+| GET · PATCH · DELETE | `/v1/admin/records` | 问答记录（筛选 / 标记 / 清空） |
+| GET | `/v1/admin/errors` | 异常日志（含请求号，保留 500 条） |
+
+`/v1/chat` 的业务失败走 HTTP 200 + `status`：**200 不等于问答成功**。完整契约与错误码见
+[`docs/06_API契约文档（草案）.md`](docs/06_API契约文档（草案）.md)。
+
+响应头统一带 `X-Request-Id`，异常日志里的同名字段可以直接对上。
+
+## 测试
+
+```bash
+# 后端：502 passed（停掉本地服务跑，避免 Milvus Lite 文件被占用；
+# 服务在跑时有 4 条集成测试会跳过）
+python -m pytest -q
+
+# 前端
+cd frontend && npx tsc --noEmit && npm run build
+```
+
+集成测试（真实 Neo4j / Milvus / LLM）默认带 `integration` 标记，需要先准备好数据与服务。
+
+## 设计取舍
+
+- **JWT 自己实现 HS256**：标准库 `hmac`/`hashlib` 足够，少一个依赖；代价是密钥轮换、刷新、吊销都没做，只适合内网演示。
+- **SQLite 直接用 `sqlite3`，不引 ORM**：两张表、无迁移需求，少一层抽象更划算。
+- **问答记录保存问题与回答原文**：这是「发现答不了的问题」的前提，但健康问题属于敏感个人信息。当前兜底是仅管理员可见、本地落盘、最多 500 条、可一键清空；**对外部署前必须补隐私告知与保留期限**。
+- **不引前端组件库**：全站手写 CSS + 设计令牌，包体首屏 JS 约 62 KB gzip。
+- **工具模式保留但不开放**：见 [`docs/07`](docs/07_四模式设计.md) 顶部。
+
+## 已知问题
+
+- **图谱模式几乎不会返回「依据不足」**。只要实体链接给出任意候选，它就输出「根据知识图谱：…」。
+  实测「最近总是不舒服，也说不上哪里难受」会列出一串无关疾病，「空腹血糖 6.5 算高吗」只回一个词「血糖」。
+  这是答非所问，比拒答更值得修；方向是给实体链接加置信度门槛，低置信时转 `insufficient`。尚未修改。
+- **问答记录与异常日志没有保留期**，只有条数上限（各 500 条），也没有导出功能。
+- **演示账号提示写死在前端**（`frontend/src/routes/Login.tsx`），改 `.env` 密码后页面上的提示会与实际不一致。
+
+## 文档
+
+| 文件 | 内容 |
+| --- | --- |
+| [`docs/02_技术设计.md`](docs/02_技术设计.md) | 分层、图谱映射、检索、契约 |
+| [`docs/04_项目逻辑梳理.md`](docs/04_项目逻辑梳理.md) | 调用链、逐定义功能表、数据流、风险 |
+| [`docs/05_前端设计方案.md`](docs/05_前端设计方案.md) | 设计令牌、页面结构、控制台契约、改版记录 |
+| [`docs/06_API契约文档（草案）.md`](docs/06_API契约文档（草案）.md) | 接口矩阵、错误码、变更记录 |
+| [`docs/07_四模式设计.md`](docs/07_四模式设计.md) | 四种模式的执行图、降级矩阵、评测 |
+| [`contexts/medical_qa/docs/文件索引.md`](contexts/medical_qa/docs/文件索引.md) | 逐文件说明（改代码先看这里） |
+
+## 素材与许可
+
+- 图片与视频来自 [Pexels](https://www.pexels.com/license/)，可商用、无需署名；逐文件来源见 [`frontend/ASSETS.md`](frontend/ASSETS.md)。
+- 字体为 Noto Sans SC（SIL Open Font License 1.1），按 `unicode-range` 分片。
+- 仓库不含文献 PDF、模型权重与客户提供的需求文档；这些内容需自行准备，不在开源范围内。

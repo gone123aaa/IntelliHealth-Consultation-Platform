@@ -1,0 +1,51 @@
+# ============ 密钥与本地配置 ============
+# .env 里有 API Key、JWT 密钥、账号口令，绝不入库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ============ 运行产物 ============
+# var/ 里是向量库、BM25 索引、SQLite（含问答记录）、日志与评测输出
+var/
+*.log
+*.out
+*.err
+# Milvus Lite 的库文件是目录，不能用通配符 *.db 覆盖
+milvus_agent.db/
+_t.db/
+*.db-shm
+*.db-wal
+
+# ============ Python ============
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# ============ 语料与模型（体积大、含第三方版权） ============
+data/
+models/
+
+# ============ 客户提供的原始资料（不随仓库分发） ============
+docs/01_*.pdf
+docs/03_大健康项目开发指导.doc
+docs/_extracted/
+
+# ============ 前端 ============
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+
+# ============ 编辑器 / 系统 ============
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db

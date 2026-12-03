@@ -1,0 +1,342 @@
+"""接口层请求/响应模型（Pydantic）。
+
+职责：
+- 定义 /v1/chat、/health、/ 等接口的入参与出参结构，供 FastAPI 校验与序列化。
+
+主要定义：
+- 健康与元信息：ComponentHealth / HealthResponse / ServiceInfo。
+- 错误：ErrorBody / ErrorResponse / ErrorEventItem / ErrorListResponse。
+- 问答：ChatRequest / EvidenceItem / ChatMeta / ChatResponse。
+- 问答记录：QaRecordItem / QaRecordListResponse / QaRecordPatch。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class ComponentHealth(BaseModel):
+    """单个依赖组件的健康明细。
+
+    Attributes:
+        ok: 是否可用。
+        detail: 简短说明。
+        elapsed_ms: 探针耗时（毫秒）。
+    """
+
+    ok: bool
+    detail: str | None = None
+    elapsed_ms: int = 0
+
+
+class HealthResponse(BaseModel):
+    """健康检查响应。
+
+    Attributes:
+        status: ok / degraded。
+        ready: 是否达到可服务状态。
+        version: 应用版本。
+        components: 组件名 → 明细（键可能增减）。
+    """
+
+    status: Literal["ok", "degraded"]
+    ready: bool
+    version: str
+    components: dict[str, ComponentHealth]
+
+
+class ServiceInfo(BaseModel):
+    """服务元信息响应。
+
+    Attributes:
+        name: 应用名。
+        version: 版本。
+        environment: 环境标识。
+        docs_url: 文档地址。
+    """
+
+    name: str
+    version: str
+    environment: str
+    docs_url: str
+
+
+class LoginRequest(BaseModel):
+    """登录请求。
+
+    Attributes:
+        username: 登录名。
+        password: 明文密码。
+    """
+
+    username: str = Field(min_length=1, max_length=64, description="登录名")
+    password: str = Field(min_length=1, max_length=128, description="密码")
+
+
+class SessionResponse(BaseModel):
+    """当前会话。
+
+    Attributes:
+        username: 登录名。
+        role: user / admin。
+        role_label: 角色中文名，供界面直接展示。
+    """
+
+    username: str
+    role: Literal["user", "admin"]
+    role_label: str
+
+
+class ConfigItem(BaseModel):
+    """一项运行配置。
+
+    Attributes:
+        key: 配置键。
+        value: 当前生效值（字符串形式）。
+        source: 值的来源：env / override。
+        editable: 是否允许在线修改。
+    """
+
+    key: str
+    value: str
+    source: Literal["env", "override"]
+    editable: bool
+
+
+class ConfigResponse(BaseModel):
+    """配置快照。
+
+    Attributes:
+        items: 配置项列表。
+    """
+
+    items: list[ConfigItem]
+
+
+class ConfigPatch(BaseModel):
+    """在线修改配置。
+
+    Attributes:
+        key: 配置键，必须在白名单内。
+        value: 新值（字符串，服务端按类型转换）。
+    """
+
+    key: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=64)
+
+
+class ErrorEventItem(BaseModel):
+    """一条异常事件。
+
+    Attributes:
+        id: 自增主键。
+        ts: UTC 时间戳。
+        level: 级别。
+        code: 错误码。
+        message: 简短说明（不含用户问题原文）。
+        path: 请求路径。
+        elapsed_ms: 请求耗时。
+        request_id: 请求标识，与响应头 X-Request-Id 一致。
+        detail: 异常类名或阶段说明，仅管理员可见。
+        mode: 出错请求的执行模式。
+    """
+
+    id: int
+    ts: str
+    level: str
+    code: str
+    message: str
+    path: str | None = None
+    elapsed_ms: int = 0
+    request_id: str | None = None
+    detail: str | None = None
+    mode: str | None = None
+
+
+class ErrorListResponse(BaseModel):
+    """异常事件列表。
+
+    Attributes:
+        items: 事件列表，按时间倒序。
+    """
+
+    items: list[ErrorEventItem]
+
+
+class ErrorBody(BaseModel):
+    """错误响应体。
+
+    Attributes:
+        code: 机器可读错误码。
+        message: 用户可读提示。
+    """
+
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    """统一错误信封。
+
+    Attributes:
+        error: 错误详情。
+    """
+
+    error: ErrorBody
+
+
+class ChatRequest(BaseModel):
+    """问答请求。
+
+    Attributes:
+        question: 自然语言健康问题，1~500 字符。
+        mode: 执行模式，缺省 auto 表示由服务端按意图自动路由；工具模式暂未开放。
+    """
+
+    question: str = Field(min_length=1, max_length=500, description="自然语言健康问题")
+    mode: Literal["auto", "rag", "graph", "hybrid"] = Field(
+        default="auto",
+        description="执行模式：auto 自动路由 / rag 文献 / graph 图谱 / hybrid 双路；工具模式暂未开放",
+    )
+
+
+class EvidenceItem(BaseModel):
+    """单条回答证据。
+
+    Attributes:
+        kind: graph / document / model。
+        title: 证据标题。
+        detail: 补充说明。
+        source: 原始来源（文献文件名）。
+        stage: 证据来自哪一路：graph 或 rag；旧版本返回 null。
+    """
+
+    kind: Literal["graph", "document", "model"]
+    title: str
+    detail: str | None = None
+    source: str | None = None
+    stage: Literal["graph", "rag"] | None = None
+
+
+class TraceItem(BaseModel):
+    """一次工具调用记录（仅 agent 模式）。
+
+    Attributes:
+        tool: 工具名。
+        args: 调用参数。
+        ms: 耗时（毫秒）。
+        ok: 是否成功。
+        note: 失败原因或补充说明。
+    """
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    ms: int = 0
+    ok: bool = True
+    note: str | None = None
+
+
+class ChatMeta(BaseModel):
+    """问答元信息。
+
+    Attributes:
+        intent: 识别意图（与顶层 intent 相同）。
+        route: 实际路由。
+        mode: 本次执行的模式（回显请求值，不一定是实际路径）。
+        timings: 各阶段耗时（毫秒），命中缓存时为空。
+        notes: 降级、重试等人类可读说明。
+        agent_trace: agent 模式的工具调用轨迹。
+        cached: 是否命中缓存。
+        elapsed_ms: 服务端耗时。
+        degraded: 是否发生降级。
+    """
+
+    intent: str | None = None
+    route: str | None = None
+    mode: str | None = None
+    timings: dict[str, int] = Field(default_factory=dict)
+    notes: list[str] = Field(default_factory=list)
+    agent_trace: list[TraceItem] = Field(default_factory=list)
+    cached: bool = False
+    elapsed_ms: int = 0
+    degraded: bool = False
+
+
+class ChatResponse(BaseModel):
+    """问答响应。
+
+    Attributes:
+        answer: 回答正文。
+        status: ok / degraded / insufficient / error。
+        intent: 识别意图。
+        evidence: 证据列表。
+        disclaimer: 免责声明。
+        meta: 元信息。
+    """
+
+    answer: str
+    status: Literal["ok", "degraded", "insufficient", "error"]
+    intent: str | None = None
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+    disclaimer: str | None = None
+    meta: ChatMeta = Field(default_factory=ChatMeta)
+
+
+class QaRecordItem(BaseModel):
+    """一条问答记录。
+
+    Attributes:
+        id: 自增主键。
+        ts: UTC 时间戳。
+        username: 提问账号。
+        role: 账号角色。
+        mode: 请求的执行模式。
+        route: 实际路由。
+        status: 回答状态。
+        intent: 识别意图。
+        elapsed_ms: 服务端耗时（毫秒）。
+        evidence_count: 证据条数。
+        degraded: 是否发生降级。
+        cached: 是否命中缓存。
+        question: 用户问题原文（最多 500 字符）。
+        answer: 回答正文（最多 2000 字符）。
+        handled: 管理员是否已处理（不再出现在待改进列表）。
+    """
+
+    id: int
+    ts: str
+    username: str
+    role: str
+    mode: str | None = None
+    route: str | None = None
+    status: Literal["ok", "degraded", "insufficient", "error"]
+    intent: str | None = None
+    elapsed_ms: int = 0
+    evidence_count: int = 0
+    degraded: bool = False
+    cached: bool = False
+    question: str
+    answer: str
+    handled: bool = False
+
+
+class QaRecordListResponse(BaseModel):
+    """问答记录列表。
+
+    Attributes:
+        items: 记录列表，按时间倒序。
+    """
+
+    items: list[QaRecordItem]
+
+
+class QaRecordPatch(BaseModel):
+    """更新一条问答记录的处理状态。
+
+    Attributes:
+        handled: 是否已处理。
+    """
+
+    handled: bool

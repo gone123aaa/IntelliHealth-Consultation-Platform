@@ -1,0 +1,221 @@
+"""集中配置。
+
+职责：
+- 从环境变量与项目根 .env 读取全部运行配置。
+- 提供路径解析与少量派生属性（是否配置 LLM、向量库路径等）。
+
+主要定义：
+- 常量：PROJECT_ROOT。
+- 类：Settings。
+- 函数：get_settings（带缓存的单例）、reset_settings_cache。
+"""
+
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr, computed_field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    """集中配置。所有外部依赖地址、阈值都从这里读取，领域层不感知。
+
+    环境变量名不区分大小写，例如 DEEPSEEK_API_KEY 对应 deepseek_api_key。
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+        populate_by_name=True,
+    )
+
+    # --- 应用 ---
+    app_name: str = "大健康 AI 智能问述平台"
+    app_version: str = "1.0.0"
+    environment: str = "dev"
+    log_level: str = "INFO"
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+
+    # --- LLM（OpenAI 兼容协议）---
+    deepseek_api_key: SecretStr = SecretStr("")
+    deepseek_api_base: str = "https://api.deepseek.com"
+    llm_model: str = "deepseek-flash"
+    llm_timeout_s: float = 60.0
+    llm_max_retries: int = 2
+    llm_max_tokens: int = 512
+    llm_temperature: float = 0.1
+
+    # --- Neo4j 知识图谱 ---
+    neo4j_uri: str = "neo4j://127.0.0.1:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: SecretStr = SecretStr("")
+    neo4j_database: str = "test"
+    neo4j_timeout_s: float = 8.0
+
+    # --- 向量库（Milvus Lite，文件模式）---
+    # 环境变量名刻意用 MILVUS_PATH 而不是 MILVUS_URI：
+    # pymilvus 在 import 时会 load_dotenv() 并读取自己的全局配置 MILVUS_URI，
+    # 若我们占用该键且填的是本地相对路径，`import pymilvus` 会直接抛
+    # ConnectionConfigException，整条向量路不可用。
+    milvus_uri: str = Field(default="var/milvus_corpus.db", validation_alias="MILVUS_PATH")
+    milvus_collection: str = "medical_chunks"
+    milvus_metric: str = "COSINE"
+
+    # --- 嵌入模型（BGE-M3，本地目录）---
+    embedding_model_path: str = "models/bge-m3"
+    embedding_dim: int = 1024
+    embedding_device: str = "cpu"
+    embedding_batch_size: int = 8
+
+    # --- 语料与切分 ---
+    data_dir: str = "data/大健康资料文档"
+    dict_dir: str = "dict"
+    bm25_index_path: str = "var/bm25_index.json"
+    chunk_size: int = 500
+    chunk_overlap: int = 80
+
+    # --- 检索 ---
+    graph_topk: int = 20
+    vector_topk: int = 20
+    rrf_k: int = 60
+    final_topk: int = 6
+
+    # --- 四模式策略 ---
+    graph_nl2cypher: bool = True          # graph 模式是否允许 NL2Cypher 兜底
+    graph_schema_ttl_s: int = 300         # 图谱结构白名单缓存秒数
+    nl2cypher_max_retry: int = 1          # 生成失败后的重试次数（不得超过 1）
+    hybrid_nl2cypher: bool = True         # hybrid 的图谱段是否也用 NL2Cypher
+    hybrid_doc_top_k: int = 6             # hybrid 文献段条数
+    auto_strategy: str = "v0"             # auto 的路由表版本：v0 现状 / v1 新表
+    agent_max_steps: int = 4              # agent 的模型轮数上限
+    agent_max_tool_calls: int = 6         # agent 的工具调用总次数上限
+    agent_timeout_s: float = 20.0         # agent 总超时秒数
+
+    # --- 缓存与并发 ---
+    cache_ttl_s: int = 600
+    cache_maxsize: int = 512
+    request_singleflight: bool = True
+
+    # --- 健康检查 ---
+    health_timeout_s: float = 2.0
+
+    # --- 运维接口鉴权（未配置则接口关闭）---
+    admin_token: SecretStr = SecretStr("")
+
+    # --- 登录与权限 ---
+    # 账号写在 AUTH_USERS，格式 `用户名:密码:角色`，多个用逗号分隔；角色为 user / admin。
+    # 例：AUTH_USERS="consultant:xxx:user,admin:yyy:admin"
+    auth_users: SecretStr = SecretStr("")
+    auth_jwt_secret: SecretStr = SecretStr("")
+    auth_token_ttl_s: int = 8 * 3600
+    auth_cookie_name: str = "xl_session"
+    auth_cookie_secure: bool = False    # 本地 http 演示为 False；上 https 后必须置 True
+
+    # --- 应用数据（异常日志、配置覆盖）---
+    app_db_path: str = "var/app.db"
+
+    @property
+    def app_db(self) -> Path:
+        """返回应用 SQLite 文件路径。
+
+        Returns:
+            应用库绝对路径。
+        """
+        return self.resolve(self.app_db_path)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def project_root(self) -> Path:
+        """返回项目根目录。
+
+        Returns:
+            项目根路径（PROJECT_ROOT）。
+        """
+        return PROJECT_ROOT
+
+    def resolve(self, value: str) -> Path:
+        """把配置里的相对路径解析为绝对路径。
+
+        Args:
+            value: 原始路径字符串，可能是相对或绝对路径。
+
+        Returns:
+            绝对路径；相对路径以项目根为基准。
+        """
+        path = Path(value)
+        return path if path.is_absolute() else PROJECT_ROOT / path
+
+    @property
+    def embedding_path(self) -> Path:
+        """返回 BGE-M3 模型目录。
+
+        Returns:
+            模型绝对路径。
+        """
+        return self.resolve(self.embedding_model_path)
+
+    @property
+    def data_path(self) -> Path:
+        """返回待向量化语料目录。
+
+        Returns:
+            语料目录绝对路径。
+        """
+        return self.resolve(self.data_dir)
+
+    @property
+    def milvus_path(self) -> Path:
+        """返回 Milvus Lite 本地库路径。
+
+        Returns:
+            向量库路径（目录形式）。
+        """
+        return self.resolve(self.milvus_uri)
+
+    @property
+    def bm25_path(self) -> Path:
+        """返回 BM25 索引文件路径。
+
+        Returns:
+            JSON 索引文件绝对路径。
+        """
+        return self.resolve(self.bm25_index_path)
+
+    @property
+    def llm_configured(self) -> bool:
+        """判断是否配置了 LLM 密钥。
+
+        Returns:
+            True 表示密钥非空（不保证网络可用）。
+        """
+        return bool(self.deepseek_api_key.get_secret_value().strip())
+
+    def ensure_runtime_dirs(self) -> None:
+        """确保运行期目录存在（向量库父目录、BM25 索引父目录、应用库父目录）。"""
+        for parent in (self.milvus_path.parent, self.bm25_path.parent, self.app_db.parent):
+            parent.mkdir(parents=True, exist_ok=True)
+
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """返回进程内唯一的配置实例。
+
+    Returns:
+        已缓存的 Settings。
+    """
+    return Settings()
+
+
+def reset_settings_cache() -> None:
+    """清空配置缓存并移除强制重载环境变量（测试用）。"""
+    get_settings.cache_clear()
+    os.environ.pop("_SETTINGS_FORCE_RELOAD", None)
