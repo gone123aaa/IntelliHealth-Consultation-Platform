@@ -39,6 +39,7 @@ const CONFIG_HINTS: Record<string, string> = {
   agent_max_steps: '工具模式最多几轮模型调用',
   agent_max_tool_calls: '工具模式最多几次工具调用',
   hybrid_doc_top_k: '双路模式文献段召回条数',
+  retrieval_min_score: '文献相似度阈值（低于它的片段丢弃）',
   graph_topk: '图谱查询返回行数上限',
   final_topk: '文献检索最终返回条数',
   auto_strategy: 'auto 路由表版本',

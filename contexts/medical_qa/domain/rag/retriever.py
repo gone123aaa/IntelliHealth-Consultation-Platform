@@ -1,15 +1,22 @@
-"""混合检索：dense + BM25，用 RRF（Reciprocal Rank Fusion）融合。
+"""文献检索：dense 单路 + 相似度阈值，BM25 只做故障兜底。
 
 职责：
-- 把向量召回与关键词召回的排名融合成统一排序。
-- 任一路检索失败时自动降级为单路，并把「哪一路挂了」作为结果的一部分返回，
+- 用向量相似度召回文献，低于阈值的片段直接丢弃——「不相关」比「凑满 top-k」重要。
+- 向量路故障时退回 BM25 关键词检索，并把「哪一路挂了」作为结果的一部分返回，
   上层据此写 `notes`、置 `degraded`。
 - 两路都失败时 `search()` 抛 `VectorUnavailableError`：**服务故障不等于没有资料**，
   必须在返回给用户的结论上区分开（需求 12.2）。
 
+设计取舍（2026-12-03 调整，依据客户《项目开发指导（第2版）》的测评章节）：
+- 原来的 dense + BM25 → RRF 融合无法设阈值：RRF 分数是排名的倒数之和，只表示「谁靠前」，
+  不表示「有多相关」。要过滤无关片段，只能用能解释成语义相似度的 dense 分数。
+- 因此正常路径**只走 dense**，BM25 索引继续建、继续维护，但只在向量路故障时兜底。
+- 阈值是语料相关的绝对分，换语料/换模型要重测（当前 0.55 是在 1277 块语料上实测得到的）。
+
 主要定义：
 - 数据类：RetrievalResult。
-- 函数：rrf_fuse（排名融合）、degradation_notes（降级话术）、retrieve_detailed（兼容旧检索器的取报告入口）。
+- 函数：rrf_fuse（保留给离线实验与历史调用，在线路径不再使用）、degradation_notes、
+  retrieve_detailed（兼容旧检索器的取报告入口）。
 - 类：HybridRetriever（在线检索入口）。
 """
 
@@ -111,6 +118,9 @@ def rrf_fuse(
 
     融合分数为各榜单 ``1 / (k + rank)`` 之和；同一块保留 dense/bm25 原始分数。
 
+    **在线路径已不再调用**：RRF 分数是排名倒数之和，无法充当相关性阈值。
+    保留它是为了离线对比（dense 单路 vs 双路融合）和历史测试。
+
     Args:
         ranked_lists: 多路召回结果，每路已按相关性降序。
         k: RRF 平滑常数，默认 60。
@@ -150,16 +160,33 @@ def rrf_fuse(
     return result
 
 
+def _relevance(hit: DocumentHit) -> float:
+    """取用于阈值判断的相似度分数。
+
+    向量检索端口通常填 `dense_score`；测试替身或旧实现只填 `score`，那时以 `score` 为准。
+
+    Args:
+        hit: 一条召回结果。
+
+    Returns:
+        相似度分数，缺失时为 0。
+    """
+    if hit.dense_score is not None:
+        return float(hit.dense_score)
+    return float(hit.score)
+
+
 class HybridRetriever:
-    """在线检索：一次 embed → 两路召回 → RRF。任一路故障时降级为单路。
+    """在线检索：dense 单路 + 相似度阈值；BM25 仅在向量路故障时兜底。
 
     Attributes:
         _embedder: 文本向量化端口。
         _vector: 向量检索端口。
-        _lexical: BM25 检索端口。
+        _lexical: BM25 检索端口（只做故障兜底）。
         _recall: 单路召回条数。
-        _rrf_k: RRF 平滑常数。
+        _rrf_k: RRF 平滑常数（保留给离线实验）。
         _final: 最终返回条数。
+        _min_score: 相似度阈值，低于它的片段直接丢弃。
     """
 
     def __init__(
@@ -171,6 +198,7 @@ class HybridRetriever:
         recall_top_k: int = 20,
         rrf_k: int = 60,
         final_top_k: int = 6,
+        min_score: float = 0.55,
     ) -> None:
         """初始化检索器。
 
@@ -179,8 +207,9 @@ class HybridRetriever:
             vector: 向量检索端口。
             lexical: BM25 检索端口。
             recall_top_k: 单路召回条数。
-            rrf_k: RRF 平滑常数。
+            rrf_k: RRF 平滑常数（保留）。
             final_top_k: 最终返回条数。
+            min_score: 相似度阈值。
         """
         self._embedder = embedder
         self._vector = vector
@@ -188,66 +217,75 @@ class HybridRetriever:
         self._recall = recall_top_k
         self._rrf_k = rrf_k
         self._final = final_top_k
+        self._min_score = float(min_score)
+
+    def apply_overrides(self, *, min_score: float | None = None) -> None:
+        """在线调整阈值（管理页配置热改）。
+
+        Args:
+            min_score: 新的相似度阈值；None 表示不改。
+        """
+        if min_score is not None:
+            self._min_score = float(min_score)
 
     def retrieve(self, query: str, *, top_k: int | None = None) -> RetrievalResult:
-        """执行混合检索，并报告失败的通路。
+        """执行检索，并报告失败的通路。
 
         Args:
             query: 检索文本（用户问题）。
             top_k: 覆盖默认的最终返回条数。
 
         Returns:
-            命中列表与失败通路；任一路失败时仍尽力返回另一路的结果。
+            命中列表与失败通路；向量路故障时退回关键词检索。
         """
         final = top_k or self._final
-        dense: list[DocumentHit] = []
-        sparse: list[DocumentHit] = []
-        failed: list[str] = []
-
-        # 向量路失败只降级，不中断整体检索
         try:
             vector = self._embedder.embed_query(query)
             dense = self._vector.search(vector, self._recall)
         except DomainError as exc:
-            logger.warning("dense retrieval degraded: %s", exc.code)
-            failed.append("dense")
+            logger.warning("dense retrieval unavailable, falling back to bm25: %s", exc.code)
+            return self._fallback_to_lexical(query, final)
 
-        # BM25 路同样只降级
+        kept = [hit for hit in dense if _relevance(hit) >= self._min_score]
+        if len(kept) < len(dense):
+            logger.info(
+                "retrieval filtered %d/%d chunks below %.2f", len(dense) - len(kept), len(dense), self._min_score
+            )
+        return RetrievalResult(hits=tuple(replace(hit, retriever="dense") for hit in kept[:final]))
+
+    def _fallback_to_lexical(self, query: str, final: int) -> RetrievalResult:
+        """向量路故障时的关键词兜底。
+
+        Args:
+            query: 检索文本。
+            final: 返回条数。
+
+        Returns:
+            以 BM25 结果填充的 `RetrievalResult`；关键词路也失败时标记为整体不可用。
+        """
         try:
             sparse = self._lexical.search(query, self._recall)
         except DomainError as exc:
-            logger.warning("sparse retrieval degraded: %s", exc.code)
-            failed.append("sparse")
-
-        if not dense and not sparse:
-            return RetrievalResult(hits=(), failed=tuple(failed))
-        if not dense:
-            return RetrievalResult(
-                hits=tuple(replace(hit, retriever="bm25") for hit in sparse[:final]),
-                failed=tuple(failed),
-            )
-        if not sparse:
-            return RetrievalResult(
-                hits=tuple(replace(hit, retriever="dense") for hit in dense[:final]),
-                failed=tuple(failed),
-            )
+            logger.warning("sparse retrieval also failed: %s", exc.code)
+            return RetrievalResult(hits=(), failed=("dense", "sparse"))
         return RetrievalResult(
-            hits=tuple(rrf_fuse([dense, sparse], k=self._rrf_k, top_k=final)),
-            failed=tuple(failed),
+            hits=tuple(replace(hit, retriever="bm25") for hit in sparse[:final]),
+            failed=("dense",),
         )
 
     def search(self, query: str, *, top_k: int | None = None) -> list[DocumentHit]:
-        """执行混合检索（只要结果）。
+        """执行检索（只要结果）。
 
         Args:
             query: 检索文本（用户问题）。
             top_k: 覆盖默认的最终返回条数。
 
         Returns:
-            融合后的命中列表。
+            通过阈值过滤的命中列表。
 
         Raises:
-            VectorUnavailableError: 两路都失败——这是服务故障，不能当成「没有资料」。
+            VectorUnavailableError: 向量路与兜底的关键词路都失败——这是服务故障，
+                不能当成「没有资料」。
         """
         result = self.retrieve(query, top_k=top_k)
         if result.unavailable:

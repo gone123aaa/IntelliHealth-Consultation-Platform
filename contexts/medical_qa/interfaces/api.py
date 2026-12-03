@@ -315,6 +315,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         "agent_max_steps",
         "hybrid_doc_top_k",
         "agent_max_tool_calls",
+        "retrieval_min_score",
         "graph_topk",
         "final_topk",
         "auto_strategy",

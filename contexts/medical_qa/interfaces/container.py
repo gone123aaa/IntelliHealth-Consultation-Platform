@@ -114,6 +114,7 @@ def build_container(settings: Settings | None = None) -> Container:
         recall_top_k=settings.vector_topk,
         rrf_k=settings.rrf_k,
         final_top_k=settings.final_topk,
+        min_score=settings.retrieval_min_score,
     )
     rag = RagAnswerService(retriever, llm, top_k=settings.final_topk)
 
@@ -188,9 +189,9 @@ def build_container(settings: Settings | None = None) -> Container:
         auto_strategy=settings.auto_strategy,
     )
     def apply_settings(values: Mapping[str, float | int]) -> None:
-        """把配置覆盖应用到在线的执行器。
+        """把配置覆盖应用到在线的执行器与检索器。
 
-        只处理白名单里的三项：它们都在每次 `run()` 时读取，改完立即生效。
+        只处理白名单里的项：它们都在每次 `run()` 时读取，改完立即生效。
 
         Args:
             values: 配置键 → 已转换类型的值。
@@ -200,6 +201,7 @@ def build_container(settings: Settings | None = None) -> Container:
             max_steps=values.get("agent_max_steps"),  # type: ignore[arg-type]
         )
         hybrid_executor.apply_overrides(doc_top_k=values.get("hybrid_doc_top_k"))  # type: ignore[arg-type]
+        retriever.apply_overrides(min_score=values.get("retrieval_min_score"))  # type: ignore[arg-type]
 
     def milvus_deep() -> str:
         """深检向量库：真的查一次集合行数。"""

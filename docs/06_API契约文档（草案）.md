@@ -550,8 +550,11 @@ v1 增加（可选，向后兼容）：
 ```
 
 - `source`：`env`（来自配置文件的生效值）或 `override`（在线改过，存 SQLite）。
-- **只有界面上看得见的项才可能被改**：可改白名单为 `hybrid_doc_top_k`、`agent_timeout_s`、`agent_max_steps` 三项，
-  且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。四项 `agent_*`/`hybrid_*` 都在**每次请求时读取**，改完立即生效。
+- **只有界面上看得见的项才可能被改**：可改白名单为 `hybrid_doc_top_k`、`agent_timeout_s`、`agent_max_steps`、
+  `retrieval_min_score` 四项，且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。
+  这些值都在**每次请求时读取**，改完立即生效。
+- `retrieval_min_score` 是文献相似度阈值（0–1 的浮点，默认 0.55）：低于它的片段直接丢弃。
+  它是**语料相关的绝对分**，换语料或换嵌入模型必须重测，见 `docs/07` §18。
 - `PATCH` 请求体 `{ "key": "...", "value": "..." }`；不可改 400 `setting_not_editable`，类型转换失败 400 `invalid_setting_value`。
 
 ### 4.10 `GET /v1/admin/errors` — 异常日志（管理员）

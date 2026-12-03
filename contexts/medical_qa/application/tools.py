@@ -81,8 +81,8 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "function": {
             "name": "graph_template",
             "description": (
-                "用预定义关系查询知识图谱。适用于：疾病-症状、疾病-药品、疾病-饮食宜忌、"
-                "疾病-检查、疾病-科室、药品-疾病、症状-疾病、食品-疾病、检查-疾病、药品-厂商。"
+                "用预定义关系查询知识图谱，适用于「有哪些」这类关系型问题：疾病-症状、疾病-药品、"
+                "疾病-饮食宜忌、疾病-检查、疾病-科室、药品-疾病、症状-疾病、食品-疾病、检查-疾病、药品-厂商。"
             ),
             "parameters": {
                 "type": "object",
@@ -130,7 +130,10 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "doc_search",
-            "description": "检索文献资料，用于补充机制解释、注意事项、生活方式建议。",
+            "description": (
+                "检索医学文献，适用于治疗、预防、病因机制、副作用、日常注意事项、"
+                "饮食运动建议这类需要文字解释的问题。返回带页码的文献片段。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {

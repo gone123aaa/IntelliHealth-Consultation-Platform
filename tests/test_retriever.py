@@ -52,14 +52,46 @@ def test_rrf_keeps_scores():
     assert fused[0].score > 0
 
 
-def test_hybrid_merges_two_channels():
-    embedder = FakeEmbedding()
-    vector = FakeVector([make_hit(text="向量结果", chunk_id="v1")])
+def test_dense_only_ignores_lexical_results():
+    """正常路径只走向量路：BM25 结果不参与融合（2026-12-03 起）。"""
     lexical = FakeLexical([make_hit(text="关键词结果", chunk_id="b1")])
-    retriever = HybridRetriever(embedder, vector, lexical, final_top_k=5)
+    vector = FakeVector([make_hit(text="向量结果", chunk_id="v1")])
+    retriever = HybridRetriever(FakeEmbedding(), vector, lexical, final_top_k=5)
     hits = retriever.search("高血压")
-    ids = {h.chunk.chunk_id for h in hits}
-    assert ids == {"v1", "b1"}
+    assert [h.chunk.chunk_id for h in hits] == ["v1"]
+    assert hits[0].retriever == "dense"
+
+
+def test_lexical_is_not_queried_when_dense_works():
+    """关键词路是兜底，不是常态：向量路正常时不该被调用。"""
+
+    class SpyLexical(FakeLexical):
+        def __init__(self, hits=()):
+            super().__init__(hits)
+            self.calls = 0
+
+        def search(self, query: str, top_k: int):
+            self.calls += 1
+            return super().search(query, top_k)
+
+    spy = SpyLexical([make_hit(chunk_id="b1")])
+    retriever = HybridRetriever(FakeEmbedding(), FakeVector([make_hit(chunk_id="v1")]), spy)
+    retriever.search("高血压")
+    assert spy.calls == 0
+
+
+def test_chunks_below_threshold_are_dropped():
+    dense = [hit("keep", score=0.7, dense_score=0.7), hit("drop", score=0.4, dense_score=0.4)]
+    retriever = HybridRetriever(FakeEmbedding(), FakeVector(dense), FakeLexical())
+    assert [h.chunk.chunk_id for h in retriever.search("高血压")] == ["keep"]
+
+
+def test_apply_overrides_moves_threshold():
+    dense = [hit("c1", score=0.6, dense_score=0.6)]
+    retriever = HybridRetriever(FakeEmbedding(), FakeVector(dense), FakeLexical())
+    assert [h.chunk.chunk_id for h in retriever.search("x")] == ["c1"]
+    retriever.apply_overrides(min_score=0.8)
+    assert retriever.search("x") == []
 
 
 def test_hybrid_degrades_when_dense_fails():

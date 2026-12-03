@@ -46,7 +46,8 @@ Python 3.13 · FastAPI · LangChain · Neo4j · Milvus Lite · BGE-M3 · React 1
 ## 能力清单
 
 - **18 类固定问答**：疾病-症状 / 症状-疾病 / 病因 / 预防 / 治疗周期 / 治疗方式 / 治愈 / 易感人群 / 描述 / 并发症 / 忌吃 / 宜吃 / 食品-疾病 / 疾病-药品 / 药品-疾病 / 疾病-检查 / 检查-疾病。
-- **开放式 RAG**：BGE-M3 向量召回 + BM25 稀疏召回 + RRF 融合，LLM 生成并标注引用；引用编号越界会被清洗。
+- **开放式 RAG**：BGE-M3 向量召回，**带相似度阈值**（低于 0.55 的片段直接丢弃，默认值，可在管理页调）；
+  命中后由 LLM 生成并标注引用，引用编号越界会被清洗。BM25 索引仍然构建，只在向量路故障时兜底。
 - **可靠性护栏**：两路检索全挂 → `status=error`（不是「没有资料」）；单路降级 → `degraded=true` 并在 `meta.notes` 说明；处方/疗效类问题自动追加就诊指引。
 - **两级权限**：咨询人员（只用问答）与系统管理员（只用运维界面），HttpOnly + SameSite Cookie 会话，管理员调问答接口返回 403。
 - **运维能力**：健康浅检（产物在不在）与深度检测（真连库、加载索引、编码一次、调一次模型）；语料重建带进度、失败可见、成功后热重载 BM25；问答记录与异常日志分表。
@@ -148,6 +149,7 @@ npm run dev
 │   └── src/assets/fonts/      Noto Sans SC 分片（OFL）
 ├── tests/                     pytest：单元 + 契约 + 集成
 ├── scripts/                   评测、字体抓取、素材处理、命令行提问
+├── .github/workflows/         CI：离线测试 + 前端构建
 ├── dict/                      实体别名词表
 ├── docs/                      设计与契约文档
 └── screenshots/               界面截图
@@ -174,15 +176,27 @@ npm run dev
 ## 测试
 
 ```bash
-# 后端：502 passed（停掉本地服务跑，避免 Milvus Lite 文件被占用；
-# 服务在跑时有 4 条集成测试会跳过）
+# 后端：506 passed（停掉本地服务跑，避免 Milvus Lite 文件被占用）
 python -m pytest -q
+
+# 只跑离线用例（CI 用的就是这一条，不需要 Neo4j / Milvus / LLM）
+python -m pytest -q -m "not integration"
 
 # 前端
 cd frontend && npx tsc --noEmit && npm run build
 ```
 
 集成测试（真实 Neo4j / Milvus / LLM）默认带 `integration` 标记，需要先准备好数据与服务。
+GitHub Actions 只跑离线用例与前端构建（`.github/workflows/test.yml`）。
+
+评测：
+
+```bash
+# 50 题四模式评测（30 图谱 / 10 开放式 / 10 库外），LLM 判分
+python -m scripts.eval_modes --modes rag,graph,hybrid,agent --set data/eval/golden_50.json
+# 省 token 的快速回归
+python -m scripts.eval_modes --modes graph --no-judge --limit 10
+```
 
 ## 设计取舍
 
@@ -190,6 +204,9 @@ cd frontend && npx tsc --noEmit && npm run build
 - **SQLite 直接用 `sqlite3`，不引 ORM**：两张表、无迁移需求，少一层抽象更划算。
 - **问答记录保存问题与回答原文**：这是「发现答不了的问题」的前提，但健康问题属于敏感个人信息。当前兜底是仅管理员可见、本地落盘、最多 500 条、可一键清空；**对外部署前必须补隐私告知与保留期限**。
 - **不引前端组件库**：全站手写 CSS + 设计令牌，包体首屏 JS 约 62 KB gzip。
+- **文献召回用 dense 单路 + 阈值，不用 RRF 融合**：RRF 的分数是排名倒数之和，不表示相关性，设不了阈值；
+  而「把无关片段塞给模型」比「少召回几条」危害更大。BM25 索引保留，只在向量路故障时兜底。
+  阈值 0.55 是在本项目语料上实测的，不是通用常数，换语料要重测（见 `docs/07` §18）。
 - **工具模式回退是静默的**：模型调用失败会退回确定性多跳编排，答案仍可用，但工具轨迹为空。
   界面已明确提示「本次没有工具调用记录」，但结果质量会有落差。
 

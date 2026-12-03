@@ -73,6 +73,7 @@ EDITABLE_SETTINGS: dict[str, type] = {
     "agent_timeout_s": float,
     "agent_max_steps": int,
     "hybrid_doc_top_k": int,
+    "retrieval_min_score": float,
 }
 
 

@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     vector_topk: int = 20
     rrf_k: int = 60
     final_topk: int = 6
+    # 相似度阈值：低于它的文献片段直接丢弃。绝对值随语料与模型变化，换语料要重测。
+    # 当前 0.55 是在 1277 块语料上实测（库内最低 0.485、库外最高 0.534）得到的起点。
+    retrieval_min_score: float = 0.55
 
     # --- 四模式策略 ---
     graph_nl2cypher: bool = True          # graph 模式是否允许 NL2Cypher 兜底

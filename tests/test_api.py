@@ -279,7 +279,7 @@ def test_admin_health_and_config():
     # 工具模式恢复后，它的三个旋钮回到配置表；max_tool_calls 仍只读
     assert {"agent_timeout_s", "agent_max_steps", "agent_max_tool_calls"} <= keys
     editable = {item["key"] for item in body["items"] if item["editable"]}
-    assert editable == {"agent_timeout_s", "agent_max_steps", "hybrid_doc_top_k"}
+    assert editable == {"agent_timeout_s", "agent_max_steps", "hybrid_doc_top_k", "retrieval_min_score"}
     assert make_client(as_role="admin").get("/v1/admin/health").status_code == 200
 
 
