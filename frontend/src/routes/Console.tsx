@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ApiError,
-  TIMEOUT_MS,
   ask,
   clearConversations,
   deleteConversation,
@@ -126,7 +125,8 @@ function renderAnswer(text: string, onCite: ((n: number) => void) | null, keyPre
     <span
       key={`${keyPrefix}-s-${index}`}
       className={styles.sentence}
-      style={{ animationDelay: `${Math.min(index * 60, 400)}ms` }}
+      // 只有第一段做入场：答案一到就能读，后面不再动
+      data-first={index === 0}
     >
       {withCitations(sentence, `${keyPrefix}-s${index}`, onCite)}
     </span>
@@ -188,7 +188,12 @@ export default function Console() {
   const [pending, setPending] = useState<Partial<Record<ConsoleMode, string>>>({})
   const [errors, setErrors] = useState<Partial<Record<ConsoleMode, string>>>({})
   const [slow, setSlow] = useState<Partial<Record<ConsoleMode, boolean>>>({})
-  const [activeCite, setActiveCite] = useState<number | null>(null)
+  const [activeCite, setActiveCite] = useState<{ message: number; n: number } | null>(null)
+  /** 依据折叠块的展开状态：键是消息 id；未记录时按状态取默认（依据不足/报错默认展开） */
+  const [openEvidence, setOpenEvidence] = useState<Record<number, boolean>>({})
+  const [atBottom, setAtBottom] = useState(true)
+  const [hasNewAnswer, setHasNewAnswer] = useState(false)
+  const threadRef = useRef<HTMLDivElement>(null)
   const [group, setGroup] = useState(PROMPT_GROUPS[0].id)
   const [railError, setRailError] = useState<string | null>(null)
   const { session, setSession } = useSession()
@@ -223,6 +228,13 @@ export default function Console() {
       setThreads(next)
       setConversationId(id)
       setActiveCite(null)
+      setOpenEvidence({})
+      // 打开一条历史会话直接落到最新一屏，而不是顶部
+      window.requestAnimationFrame(() => {
+        if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight
+        setAtBottom(true)
+        setHasNewAnswer(false)
+      })
       // 点开就落到这条会话自己的检索方式上：否则中栏是别的模式的空线程，看起来像「点了没反应」
       const locked = isMode(detail.mode ?? null) ? (detail.mode as ConsoleMode) : null
       setConversationMode(locked)
@@ -245,7 +257,10 @@ export default function Console() {
     setConversationMode(null)
     setThreads(emptyThreads())
     setActiveCite(null)
+    setOpenEvidence({})
     setInput('')
+    setAtBottom(true)
+    setHasNewAnswer(false)
   }, [])
 
   const send = useCallback(
@@ -269,6 +284,12 @@ export default function Console() {
 
       setInput('')
       patch(target, { pending: question, error: undefined, busy: true, slow: false })
+      // 发送即回到底部：这一问的答案就是接下来要看的东西，不留在历史位置
+      if (threadRef.current) {
+        threadRef.current.scrollTop = threadRef.current.scrollHeight
+        setAtBottom(true)
+        setHasNewAnswer(false)
+      }
 
       // 会话锁定单一模式：换到别的模式提问不是"续写"，而是新开一个会话
       const keepsThread = conversationMode === null || conversationMode === target
@@ -373,12 +394,13 @@ export default function Console() {
   }
 
   const messages = threads[mode]
-  const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant') ?? null
   const isBusy = Boolean(busy[mode])
   const error = errors[mode]
   /** 已打开的会话锁着一种模式；切到别的模式时会提示「这一问会开新会话」 */
   const modeConflict = conversationId !== null && conversationMode !== null && conversationMode !== mode
   const guide = MODE_GUIDES[mode]
+  /** 空态：没有消息、没有请求、没有错误——输入框居中，像新开的一张纸 */
+  const isEmpty = messages.length === 0 && !isBusy && !error
   const activeGroup = PROMPT_GROUPS.find((item) => item.id === group) ?? PROMPT_GROUPS[0]
   // 当前模式走不通的那几条排到第二段：点了照样发，失败由平台自己说明
   const usablePrompts = activeGroup.items.filter((item) => fitsMode(item, mode))
@@ -387,15 +409,178 @@ export default function Console() {
     mode === 'graph'
       ? '图谱按疾病组织，只认「某病有哪些症状 / 用药 / 饮食 / 检查 / 科室」这类关系；下面这几条它答不到。'
       : '文献库里没有这个话题，换到别的模式也不一定能答。'
-  const evidence = lastAssistant?.evidence ?? []
-  const graphEvidence = evidence.filter((item) => stageOf(item) === 'graph')
-  const docEvidence = evidence.filter((item) => stageOf(item) === 'rag')
 
-  const focusEvidence = (n: number) => {
-    setActiveCite(n)
-    const target = document.getElementById(`ev-${n}`)
-    target?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  // --- 吸底：距底 40px 内算「在底部」，只有本来就在底部时才自动跟随 ---
+  const STICK_THRESHOLD = 40
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const box = threadRef.current
+    if (!box) return
+    const top = box.scrollHeight
+    if (smooth && !prefersReducedMotion()) {
+      box.scrollTo({ top, behavior: 'smooth' })
+    } else {
+      box.scrollTop = top
+    }
+    setAtBottom(true)
+    setHasNewAnswer(false)
+  }, [])
+
+  const handleThreadScroll = useCallback(() => {
+    const box = threadRef.current
+    if (!box) return
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < STICK_THRESHOLD
+    setAtBottom(near)
+    if (near) setHasNewAnswer(false)
+  }, [])
+
+  // 新内容进来：在底部就跟到底，不在底部只点亮「回到底部」上的点，不打扰阅读
+  useEffect(() => {
+    if (atBottom) scrollToBottom()
+    else if (messages.length > 0 || isBusy) setHasNewAnswer(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages.length, isBusy])
+
+  /** 依据折叠默认值：依据不足与报错默认展开，正常回答收起 */
+  const evidenceOpen = (message: ConversationMessage) =>
+    openEvidence[message.id] ?? (message.status === 'insufficient' || message.status === 'error')
+
+  const toggleEvidence = (message: ConversationMessage) => {
+    setOpenEvidence((prev) => ({ ...prev, [message.id]: !evidenceOpen(message) }))
   }
+
+  const focusEvidence = (message: ConversationMessage, n: number) => {
+    setOpenEvidence((prev) => ({ ...prev, [message.id]: true }))
+    setActiveCite({ message: message.id, n })
+    // 等折叠块展开后再滚，否则量到的是收起时的高度
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(`ev-${message.id}-${n}`)
+      target?.scrollIntoView({
+        block: 'nearest',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      })
+    })
+  }
+
+  /** 参考问题：只在空态出现（Q3=A），保留「能答 / 查不到」两段 */
+  const promptsNode = (
+    <div className={styles.prompts} aria-label="参考问题">
+      <div className={styles.promptGroups}>
+        {PROMPT_GROUPS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={styles.promptGroup}
+            data-active={item.id === group}
+            onClick={() => setGroup(item.id)}
+          >
+            {item.title}
+          </button>
+        ))}
+      </div>
+      <div className={styles.promptChips}>
+        {usablePrompts.map((item) => (
+          <button
+            key={item.text}
+            type="button"
+            className={styles.promptChip}
+            data-boundary={activeGroup.id === 'edge'}
+            onClick={() => void send(item.text, mode)}
+            title={`用「${MODE_ALIAS[mode]}」模式提问`}
+          >
+            {item.text}
+          </button>
+        ))}
+      </div>
+      {blockedPrompts.length > 0 && (
+        <div className={styles.promptBlocked}>
+          <p className={styles.promptBlockedNote}>{blockedNote}</p>
+          <div className={styles.promptChips}>
+            {blockedPrompts.map((item) => (
+              <button
+                key={item.text}
+                type="button"
+                className={styles.promptChip}
+                data-blocked="true"
+                onClick={() => void send(item.text, mode)}
+                title={item.why ?? `用「${MODE_ALIAS[mode]}」模式提问`}
+              >
+                {item.text}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {activeGroup.hint && <p className={styles.promptHint}>{activeGroup.hint}</p>}
+    </div>
+  )
+
+  /** 四个模式：从顶栏搬到输入框上方，和「这一次怎么问」贴在一起（Q2=A） */
+  const modeBar = (
+    <div className={styles.modeBar} role="group" aria-label="回答模式">
+      {MODES.map((item) => (
+        <button
+          key={item}
+          type="button"
+          aria-pressed={mode === item}
+          className={styles.modeTab}
+          data-active={mode === item}
+          data-has-answer={threads[item].length > 0}
+          onClick={() => switchMode(item)}
+          title={MODE_GUIDES[item].title}
+        >
+          {MODE_ALIAS[item]}
+        </button>
+      ))}
+    </div>
+  )
+
+  /** 输入卡：空态居中出现，对话开始后贴底常驻（Q15=A） */
+  const composerNode = (
+    <form
+      className={styles.composer}
+      onSubmit={(event) => {
+        event.preventDefault()
+        void send(input, mode)
+      }}
+    >
+      {modeConflict && (
+        <p className={styles.modeHint}>
+          当前会话是「{modeLabel(conversationMode)}」；在「{MODE_ALIAS[mode]}」提问会新建一个会话。
+        </p>
+      )}
+      <div className={styles.composerCard}>
+        <textarea
+          className={styles.input}
+          rows={1}
+          value={input}
+          maxLength={MAX_CHARS}
+          placeholder={`用「${MODE_ALIAS[mode]}」模式提问，Enter 发送，Shift + Enter 换行`}
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              void send(input, mode)
+            }
+          }}
+        />
+        <div className={styles.composerFoot}>
+          <span className={`${styles.counter} tnum`}>
+            {[...input].length}/{MAX_CHARS}
+          </span>
+          {isBusy ? (
+            <button type="button" className={styles.send} onClick={() => abortRefs.current[mode]?.abort()}>
+              停止
+            </button>
+          ) : (
+            <button type="submit" className={styles.send} disabled={!input.trim()} aria-label="发送">
+              ↑
+            </button>
+          )}
+        </div>
+      </div>
+    </form>
+  )
 
   return (
     <div className={styles.page}>
@@ -446,30 +631,14 @@ export default function Console() {
         {conversations.length === 0 && <p className={styles.railEmpty}>还没有会话，直接提问就会新建一个。</p>}
       </aside>
 
-      {/* 中：问答 */}
-      <main className={styles.main}>
+      {/* 中：对话（单栏，依据收进各自答案下方） */}
+      <main className={styles.main} data-empty={isEmpty}>
         <header className={styles.topbar}>
           <div className={styles.topLeft}>
             <Link to="/" className={styles.homeLink}>
               大健康 AI 智能问述平台
             </Link>
             <span className={styles.statusDot} data-state={isBusy ? 'busy' : 'idle'} aria-hidden="true" />
-          </div>
-          <div className={styles.modeBar} role="group" aria-label="回答模式">
-            {MODES.map((item) => (
-              <button
-                key={item}
-                type="button"
-                aria-pressed={mode === item}
-                className={styles.modeTab}
-                data-active={mode === item}
-                data-has-answer={threads[item].length > 0}
-                onClick={() => switchMode(item)}
-                title={MODE_GUIDES[item].title}
-              >
-                {MODE_ALIAS[item]}
-              </button>
-            ))}
           </div>
           <div className={styles.userBox}>
             <span className={styles.userName}>{session?.username}</span>
@@ -487,232 +656,170 @@ export default function Console() {
           </div>
         </header>
 
-        <div className={styles.thread}>
-          {messages.length === 0 && !isBusy && !error && (
-            <section className={styles.guide}>
-              <p className={styles.guideKicker}>{MODE_ALIAS[mode]}模式</p>
-              <h1 className={styles.guideTitle}>{guide.title}</h1>
-              <p className={styles.guideLead}>{guide.lead}</p>
-              <dl className={styles.guideMeta}>
-                <div>
-                  <dt>适合问</dt>
-                  <dd>{guide.when}</dd>
-                </div>
-                <div>
-                  <dt>大概多久</dt>
-                  <dd>{guide.cost}</dd>
-                </div>
-              </dl>
-            </section>
-          )}
-
-          {messages.map((message) =>
-            message.role === 'user' ? (
-              <div key={`q-${message.id}`} className={styles.userRow}>
-                <p className={styles.userText}>{message.text}</p>
-              </div>
-            ) : (
-              <article
-                key={`a-${message.id}`}
-                className={styles.card}
-                data-status={message.status ?? 'ok'}
-              >
-                <div className={styles.cardHead}>
-                  <span className={styles.tag} data-kind="mode">
-                    {modeLabel(message.mode)}
-                  </span>
-                  {message.status && STATUS_LABELS[message.status] && (
-                    <span className={styles.tag} data-kind={`status-${message.status}`}>
-                      {STATUS_LABELS[message.status]}
-                    </span>
-                  )}
-                  <span className={`${styles.elapsed} tnum`}>{message.elapsed_ms} ms</span>
-                </div>
-
-                <p className={styles.answerText}>
-                  {renderAnswer(
-                    message.text,
-                    message.id === lastAssistant?.id ? focusEvidence : null,
-                    `a${message.id}`,
-                  )}
-                </p>
-
-                {message.resolved_question && (
-                  <p className={styles.resolved}>理解成：{message.resolved_question}</p>
-                )}
-
-                {message.notes.length > 0 && (
-                  <ul className={styles.notes}>
-                    {message.notes.map((note) => (
-                      <li key={note}>{note}</li>
-                    ))}
-                  </ul>
-                )}
-
-                {message.mode === 'agent' && <ToolTrace trace={message.agent_trace} />}
-
-                <CypherEcho cypher={message.cypher} />
-              </article>
-            ),
-          )}
-
-          {isBusy && (
-            <div className={styles.pending}>
-              <p className={styles.pendingQ}>{pending[mode]}</p>
-              <p className={styles.pendingHint}>
-                {LOADING_HINT[mode]}
-                {slow[mode] ? '——首次会加载本地模型，可能需要二十秒' : ''}
+        {isEmpty ? (
+          <div className={styles.stage}>
+            <div className={styles.stageInner}>
+              <h1 className={styles.greeting}>今天想问点什么？</h1>
+              <p className={styles.greetingSub}>
+                {MODE_ALIAS[mode]}模式 · {guide.title}
               </p>
-              <div className={styles.skeleton} />
-              <div className={styles.skeleton} />
+              {promptsNode}
+              {modeBar}
+              {composerNode}
+              <p className={styles.disclaimer}>回答会标出依据；查不到会直说，不编。</p>
             </div>
-          )}
-
-          {error && !isBusy && (
-            <div className={styles.errorBox} role="alert">
-              <p>{error}</p>
-              <button type="button" onClick={() => void send(pending[mode] ?? '', mode)}>
-                重试
-              </button>
-            </div>
-          )}
-        </div>
-
-        <footer className={styles.composer}>
-          <div className={styles.prompts} aria-label="参考问题">
-            <div className={styles.promptGroups}>
-              <span className={styles.promptLabel}>参考问题</span>
-              {PROMPT_GROUPS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={styles.promptGroup}
-                  data-active={item.id === group}
-                  onClick={() => setGroup(item.id)}
-                >
-                  {item.title}
-                </button>
-              ))}
-            </div>
-            <div className={styles.promptChips}>
-              {usablePrompts.map((item) => (
-                <button
-                  key={item.text}
-                  type="button"
-                  className={styles.promptChip}
-                  data-boundary={activeGroup.id === 'edge'}
-                  onClick={() => void send(item.text, mode)}
-                  title={`用「${MODE_ALIAS[mode]}」模式提问`}
-                >
-                  {item.text}
-                </button>
-              ))}
-            </div>
-            {blockedPrompts.length > 0 && (
-              <div className={styles.promptBlocked}>
-                <p className={styles.promptBlockedNote}>{blockedNote}</p>
-                <div className={styles.promptChips}>
-                  {blockedPrompts.map((item) => (
-                    <button
-                      key={item.text}
-                      type="button"
-                      className={styles.promptChip}
-                      data-blocked="true"
-                      onClick={() => void send(item.text, mode)}
-                      title={item.why ?? `用「${MODE_ALIAS[mode]}」模式提问`}
-                    >
-                      {item.text}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {activeGroup.hint && <p className={styles.promptHint}>{activeGroup.hint}</p>}
           </div>
-
-          <form
-            className={styles.form}
-            onSubmit={(event) => {
-              event.preventDefault()
-              void send(input, mode)
-            }}
-          >
-            {modeConflict && (
-              <p className={styles.modeHint}>
-                当前会话是「{modeLabel(conversationMode)}」；在「{MODE_ALIAS[mode]}」提问会新建一个会话。
-              </p>
-            )}
-            <textarea
-              className={styles.input}
-              rows={1}
-              value={input}
-              maxLength={MAX_CHARS}
-              placeholder={`用「${MODE_ALIAS[mode]}」模式提问，Enter 发送，Shift + Enter 换行`}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  void send(input, mode)
-                }
-              }}
-            />
-            <div className={styles.composerFoot}>
-              <span className={`${styles.counter} tnum`}>
-                {[...input].length}/{MAX_CHARS}
-              </span>
-              <span className={styles.timeoutHint}>超时上限 {(TIMEOUT_MS[mode] / 1000).toFixed(0)}s</span>
-              <button type="submit" className={styles.send} disabled={isBusy || !input.trim()}>
-                {isBusy ? '查证中' : '发送'}
-              </button>
-            </div>
-          </form>
-        </footer>
-      </main>
-
-      {/* 右：依据 */}
-      <aside className={styles.evidence}>
-        <p className={styles.evidenceHead}>依据</p>
-        {evidence.length === 0 ? (
-          <p className={styles.evidenceEmpty}>
-            {lastAssistant ? '这一问没有可展示的依据。' : '提问后，这里会列出命中的图谱关系与文献出处。'}
-          </p>
         ) : (
-          <>
-            {graphEvidence.length > 0 && (
-              <section className={styles.evidenceGroup}>
-                <p className={styles.evidenceLabel}>知识图谱</p>
-                {graphEvidence.map((item) => (
-                  <div key={`g-${item.title}`} className={styles.evidenceItem} data-kind="graph">
-                    <span className={styles.evidenceTitle}>{item.title}</span>
-                    <span className={styles.evidenceDetail}>{item.detail}</span>
+          <div className={styles.thread} ref={threadRef} onScroll={handleThreadScroll}>
+            <div className={styles.column}>
+              {messages.map((message) =>
+                message.role === 'user' ? (
+                  <div key={`q-${message.id}`} className={styles.userRow}>
+                    <p className={styles.userText}>{message.text}</p>
                   </div>
-                ))}
-              </section>
-            )}
-            {docEvidence.length > 0 && (
-              <section className={styles.evidenceGroup}>
-                <p className={styles.evidenceLabel}>文献</p>
-                {docEvidence.map((item, index) => (
-                  <div
-                    key={`d-${index}`}
-                    id={`ev-${index + 1}`}
-                    className={styles.evidenceItem}
-                    data-kind="doc"
-                    data-active={activeCite === index + 1}
+                ) : (
+                  <article
+                    key={`a-${message.id}`}
+                    className={styles.answer}
+                    data-status={message.status ?? 'ok'}
                   >
-                    <span className={styles.evidenceTitle}>
-                      {item.detail ?? `[${index + 1}]`} {prettyTitle(item.title)}
-                    </span>
-                    {item.source && prettyTitle(item.source) !== prettyTitle(item.title) && (
-                      <span className={styles.evidenceDetail}>{prettyTitle(item.source)}</span>
+                    <div className={styles.answerHead}>
+                      <span className={`${styles.answerMeta} tnum`}>{modeLabel(message.mode)}</span>
+                      {message.status && STATUS_LABELS[message.status] && (
+                        <span className={styles.answerMeta} data-kind={`status-${message.status}`}>
+                          {STATUS_LABELS[message.status]}
+                        </span>
+                      )}
+                      <span className={`${styles.answerElapsed} tnum`}>{message.elapsed_ms} ms</span>
+                    </div>
+
+                    <p className={styles.answerText}>
+                      {renderAnswer(
+                        message.text,
+                        (n) => focusEvidence(message, n),
+                        `a${message.id}`,
+                      )}
+                    </p>
+
+                    {message.resolved_question && (
+                      <p className={styles.resolved}>理解成：{message.resolved_question}</p>
                     )}
-                  </div>
-                ))}
-              </section>
-            )}
-          </>
+
+                    {message.notes.length > 0 && (
+                      <ul className={styles.notes}>
+                        {message.notes.map((note) => (
+                          <li key={note}>{note}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {message.mode === 'agent' && <ToolTrace trace={message.agent_trace} />}
+
+                    <CypherEcho cypher={message.cypher} />
+
+                    {message.evidence.length > 0 && (
+                      <section className={styles.evidenceFold}>
+                        <button
+                          type="button"
+                          className={styles.evidenceToggle}
+                          aria-expanded={evidenceOpen(message)}
+                          onClick={() => toggleEvidence(message)}
+                        >
+                          依据 {message.evidence.length} 条
+                          <span className={styles.evidenceChevron} data-open={evidenceOpen(message)} />
+                        </button>
+                        {evidenceOpen(message) && (
+                          <div className={styles.evidenceBody}>
+                            {message.evidence.some((item) => stageOf(item) === 'graph') && (
+                              <div className={styles.evidenceGroup}>
+                                <p className={styles.evidenceLabel}>知识图谱</p>
+                                {message.evidence
+                                  .filter((item) => stageOf(item) === 'graph')
+                                  .map((item) => (
+                                    <div key={`g-${item.title}`} className={styles.evidenceItem} data-kind="graph">
+                                      <span className={styles.evidenceTitle}>{item.title}</span>
+                                      <span className={styles.evidenceDetail}>{item.detail}</span>
+                                    </div>
+                                  ))}
+                              </div>
+                            )}
+                            {message.evidence.some((item) => stageOf(item) === 'rag') && (
+                              <div className={styles.evidenceGroup}>
+                                <p className={styles.evidenceLabel}>文献</p>
+                                {message.evidence
+                                  .filter((item) => stageOf(item) === 'rag')
+                                  .map((item, index) => {
+                                    const n = index + 1
+                                    const active = activeCite?.message === message.id && activeCite?.n === n
+                                    return (
+                                      <div
+                                        key={`d-${index}`}
+                                        id={`ev-${message.id}-${n}`}
+                                        className={styles.evidenceItem}
+                                        data-kind="doc"
+                                        data-active={active}
+                                      >
+                                        <span className={styles.evidenceTitle}>
+                                          {item.detail ?? `[${n}]`} {prettyTitle(item.title)}
+                                        </span>
+                                        {item.source && prettyTitle(item.source) !== prettyTitle(item.title) && (
+                                          <span className={styles.evidenceDetail}>{prettyTitle(item.source)}</span>
+                                        )}
+                                      </div>
+                                    )
+                                  })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </article>
+                ),
+              )}
+
+              {isBusy && (
+                <div className={styles.pending}>
+                  <p className={styles.pendingQ}>{pending[mode]}</p>
+                  <p className={styles.pendingHint}>
+                    {LOADING_HINT[mode]}
+                    {slow[mode] ? '——首次会加载本地模型，可能需要二十秒' : ''}
+                  </p>
+                  <div className={styles.skeleton} />
+                  <div className={styles.skeleton} />
+                </div>
+              )}
+
+              {error && !isBusy && (
+                <div className={styles.errorBox} role="alert">
+                  <p>{error}</p>
+                  <button type="button" onClick={() => void send(pending[mode] ?? '', mode)}>
+                    重试
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         )}
-      </aside>
+
+        {!isEmpty && (
+          <footer className={styles.composerBar}>
+            {!atBottom && (
+              <button
+                type="button"
+                className={styles.backToBottom}
+                onClick={() => scrollToBottom(true)}
+                aria-label="回到底部"
+              >
+                回到底部
+                {hasNewAnswer && <span className={styles.backDot} aria-hidden="true" />}
+              </button>
+            )}
+            {modeBar}
+            {composerNode}
+          </footer>
+        )}
+      </main>
     </div>
   )
 }
