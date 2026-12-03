@@ -76,6 +76,9 @@ const RECORD_FILTERS: Array<{ value: string; label: string }> = [
   { value: 'error', label: '报错' },
 ]
 
+/** 问答记录每页条数：一屏能扫完，又不用频繁翻页 */
+const RECORD_PAGE_SIZE = 20
+
 /** 图谱路径：模板是确定性的，生成是模型写的，未命中说明模板和门槛都没放行。 */
 const PATH_FILTERS: Array<{ value: '' | 'template' | 'nl2cypher' | 'none'; label: string }> = [
   { value: '', label: '全部路径' },
@@ -125,6 +128,8 @@ export default function Admin() {
   const [recordFilter, setRecordFilter] = useState('poor')
   const [pathFilter, setPathFilter] = useState<'' | 'template' | 'nl2cypher' | 'none'>('')
   const [recordSummary, setRecordSummary] = useState<QaRecordSummary | null>(null)
+  const [recordTotal, setRecordTotal] = useState(0)
+  const [recordPage, setRecordPage] = useState(1)
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [savingKey, setSavingKey] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -167,17 +172,33 @@ export default function Admin() {
   }, [])
 
   const loadRecords = useCallback(
-    async (filter: string, path: '' | 'template' | 'nl2cypher' | 'none' = '') => {
+    async (
+      filter: string,
+      path: '' | 'template' | 'nl2cypher' | 'none' = '',
+      page = 1,
+    ) => {
       try {
-        const value = await adminRecords(60, filter || undefined, path || undefined)
+        const value = await adminRecords(RECORD_PAGE_SIZE, page, filter || undefined, path || undefined)
         setRecords(value.items)
         setRecordSummary(value.summary)
+        setRecordTotal(value.total)
+        setRecordPage(value.page)
       } catch (error) {
         setNotice(error instanceof ApiError ? error.message : '问答记录读取失败')
       }
     },
     [],
   )
+
+  /** 翻页：只在边界内调用，页码越界会让列表空掉 */
+  function gotoPage(next: number) {
+    const last = Math.max(1, Math.ceil(recordTotal / RECORD_PAGE_SIZE))
+    const target = Math.min(Math.max(1, next), last)
+    if (target === recordPage) return
+    void loadRecords(recordFilter, pathFilter, target)
+    const list = document.getElementById('records')
+    if (list) list.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   /** 轮询重建进度：只在 running 为真时挂定时器，结束后按 ok 决定提示内容。 */
   const startPolling = useCallback(() => {
@@ -208,7 +229,7 @@ export default function Admin() {
     void loadHealth()
     void loadConfig()
     void loadErrors('')
-    void loadRecords('poor')
+    void loadRecords('poor', '', 1)
     void reindexStatus()
       .then((value) => {
         setTask(value)
@@ -258,7 +279,7 @@ export default function Admin() {
     try {
       await setRecordHandled(item.id, !item.handled)
       setRecords((prev) => prev.map((row) => (row.id === item.id ? { ...row, handled: !row.handled } : row)))
-      if (recordFilter === 'poor') void loadRecords('poor', pathFilter)
+      if (recordFilter === 'poor') void loadRecords('poor', pathFilter, recordPage)
     } catch (caught) {
       setNotice(caught instanceof ApiError ? caught.message : '标记失败')
     }
@@ -449,13 +470,13 @@ export default function Admin() {
                   data-active={recordFilter === item.value}
                   onClick={() => {
                     setRecordFilter(item.value)
-                    void loadRecords(item.value, pathFilter)
+                    void loadRecords(item.value, pathFilter, 1)
                   }}
                 >
                   {item.label}
                 </button>
               ))}
-              <button type="button" className={styles.ghost} onClick={() => void loadRecords(recordFilter, pathFilter)}>
+              <button type="button" className={styles.ghost} onClick={() => void loadRecords(recordFilter, pathFilter, recordPage)}>
                 刷新
               </button>
               <button type="button" className={styles.danger} onClick={clearRecordList}>
@@ -477,7 +498,7 @@ export default function Admin() {
                 data-active={pathFilter === item.value}
                 onClick={() => {
                   setPathFilter(item.value)
-                  void loadRecords(recordFilter, item.value)
+                  void loadRecords(recordFilter, item.value, 1)
                 }}
               >
                 {item.label}
@@ -534,6 +555,30 @@ export default function Admin() {
                 </li>
               ))}
             </ol>
+          )}
+
+          {recordTotal > 0 && (
+            <div className={styles.pager}>
+              <button
+                type="button"
+                className={styles.ghost}
+                disabled={recordPage <= 1}
+                onClick={() => gotoPage(recordPage - 1)}
+              >
+                上一页
+              </button>
+              <span className={`${styles.pagerInfo} tnum`}>
+                第 {recordPage} / {Math.max(1, Math.ceil(recordTotal / RECORD_PAGE_SIZE))} 页 · 共 {recordTotal} 条
+              </span>
+              <button
+                type="button"
+                className={styles.ghost}
+                disabled={recordPage >= Math.max(1, Math.ceil(recordTotal / RECORD_PAGE_SIZE))}
+                onClick={() => gotoPage(recordPage + 1)}
+              >
+                下一页
+              </button>
+            </div>
           )}
         </section>
 

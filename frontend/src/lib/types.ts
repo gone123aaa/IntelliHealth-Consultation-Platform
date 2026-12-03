@@ -183,6 +183,10 @@ export interface QaRecordSummary {
 export interface QaRecordListResponse {
   items: QaRecord[]
   summary: QaRecordSummary
+  /** 符合当前筛选条件的总条数。 */
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface ComponentHealth {

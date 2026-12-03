@@ -360,14 +360,16 @@ class AppStore:
         self,
         *,
         limit: int = 50,
+        offset: int = 0,
         status: str | None = None,
         handled: bool | None = None,
         graph_path: str | None = None,
     ) -> list[dict[str, Any]]:
-        """查询最近的问答记录。
+        """查询最近的问答记录（可分页）。
 
         Args:
-            limit: 最多返回条数，内部收敛到 1~200。
+            limit: 每页条数，内部收敛到 1~200。
+            offset: 跳过多少条，分页用；负数按 0 处理。
             status: `poor` 表示依据不足或错误（status IN ('insufficient','error')）；
                 其它非空值按状态精确过滤；None 表示全部。
             handled: True / False 过滤处理状态；None 表示全部。
@@ -398,8 +400,9 @@ class AppStore:
             params.append(graph_path)
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY id DESC LIMIT ?"
+        sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.append(max(1, min(int(limit), 200)))
+        params.append(max(0, int(offset)))
         with self._connect() as conn:
             rows: Iterable[sqlite3.Row] = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
@@ -431,14 +434,41 @@ class AppStore:
             cursor = conn.execute("DELETE FROM qa_record")
             return max(0, cursor.rowcount)
 
-    def qa_count(self) -> int:
-        """统计问答记录总数（管理页页脚展示用）。
+    def qa_count(
+        self,
+        *,
+        status: str | None = None,
+        handled: bool | None = None,
+        graph_path: str | None = None,
+    ) -> int:
+        """统计问答记录总数（分页与管理页页脚展示用）。
+
+        Args:
+            status: 与 `recent_qa` 同义：`poor` 表示依据不足或错误，其它值精确匹配。
+            handled: 是否已处理；None 表示全部。
+            graph_path: 按图谱路径过滤（template / nl2cypher / none）。
 
         Returns:
-            当前保留的记录条数。
+            符合条件的记录条数。
         """
+        sql = "SELECT COUNT(*) AS total FROM qa_record"
+        where: list[str] = []
+        params: list[Any] = []
+        if status == "poor":
+            where.append("status IN ('insufficient', 'error')")
+        elif status:
+            where.append("status = ?")
+            params.append(status)
+        if handled is not None:
+            where.append("handled = ?")
+            params.append(1 if handled else 0)
+        if graph_path:
+            where.append("graph_path = ?")
+            params.append(graph_path)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS total FROM qa_record").fetchone()
+            row = conn.execute(sql, params).fetchone()
         return int(row["total"]) if row else 0
 
     # --- 会话 ---

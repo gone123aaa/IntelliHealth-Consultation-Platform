@@ -158,6 +158,27 @@
   background: var(--mint);
 }
 
+/* 分页：左右两个按钮，中间是「第 x / y 页 · 共 n 条」 */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-5);
+  margin-top: var(--sp-5);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--rule);
+}
+
+.pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pagerInfo {
+  color: var(--mist);
+  font-size: var(--fs-13, 13px);
+}
+
 /* 状态用一个小圆点 + 文字：扫一列就能看出哪几行有问题 */
 .recordStatus {
   display: inline-flex;

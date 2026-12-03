@@ -19,7 +19,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -593,25 +593,33 @@ def create_app(container: Container | None = None) -> FastAPI:
     @app.get("/v1/admin/records", response_model=QaRecordListResponse, tags=["admin"])
     def admin_records(
         limit: int = 50,
+        page: int = Query(1, ge=1),
         status: str | None = None,
         handled: bool | None = None,
         graph_path: Literal["template", "nl2cypher", "none"] | None = None,
         _: Session = Depends(admin_user),
     ) -> QaRecordListResponse:
-        """返回最近的问答记录。
+        """返回最近的问答记录（分页）。
 
         Args:
-            limit: 最多返回条数（服务端收敛到 1~200）。
+            limit: 每页条数（服务端收敛到 1~200）。
+            page: 页码，从 1 开始；超出范围时返回空列表但 `total` 仍给出。
             status: `poor` 表示只看依据不足与错误，其它值按状态精确过滤。
             handled: 是否已处理；None 表示全部。
             graph_path: 按图谱路径筛选（template / nl2cypher / none）；
                 None 表示全部。旧记录的该列为空，不会命中这三个值。
 
         Returns:
-            按时间倒序的记录列表，附本页的图谱路径分布。
+            按时间倒序的记录列表，附本页分布、总条数与页码。
         """
+        page_size = max(1, min(int(limit), 200))
+        current = max(1, int(page))
         rows = store.recent_qa(
-            limit=limit, status=status, handled=handled, graph_path=graph_path
+            limit=page_size,
+            offset=(current - 1) * page_size,
+            status=status,
+            handled=handled,
+            graph_path=graph_path,
         )
         items = [QaRecordItem(**row) for row in rows]
         summary = QaRecordSummary(total=len(items), gate_blocked=sum(1 for i in items if i.gate))
@@ -622,7 +630,13 @@ def create_app(container: Container | None = None) -> FastAPI:
                 summary.nl2cypher += 1
             elif item.graph_path == "none":
                 summary.none += 1
-        return QaRecordListResponse(items=items, summary=summary)
+        return QaRecordListResponse(
+            items=items,
+            summary=summary,
+            total=store.qa_count(status=status, handled=handled, graph_path=graph_path),
+            page=current,
+            page_size=page_size,
+        )
 
     @app.patch("/v1/admin/records/{record_id}", tags=["admin"])
     def update_record(

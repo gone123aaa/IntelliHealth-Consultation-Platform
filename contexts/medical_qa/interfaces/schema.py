@@ -459,10 +459,16 @@ class QaRecordListResponse(BaseModel):
     Attributes:
         items: 记录列表，按时间倒序。
         summary: 本页的图谱路径分布。
+        total: 符合当前筛选条件的总条数（分页用）。
+        page: 当前页码，从 1 开始。
+        page_size: 每页条数。
     """
 
     items: list[QaRecordItem]
     summary: QaRecordSummary = Field(default_factory=QaRecordSummary)
+    total: int = 0
+    page: int = 1
+    page_size: int = 50
 
 
 class QaRecordPatch(BaseModel):

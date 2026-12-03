@@ -459,6 +459,28 @@ def test_generated_cypher_is_echoed_and_stored_with_the_message():
     assert assistant["graph_path"] == "nl2cypher"
 
 
+def test_qa_records_paginate():
+    settings = make_settings()
+    client = make_client(qa=FakeQA(), settings=settings, as_role="user")
+    for index in range(5):
+        client.post("/v1/chat", json={"question": f"问题{index}"})
+
+    admin = make_client(settings=settings, as_role="admin")
+    first = admin.get("/v1/admin/records", params={"limit": 2, "page": 1}).json()
+    second = admin.get("/v1/admin/records", params={"limit": 2, "page": 2}).json()
+    last = admin.get("/v1/admin/records", params={"limit": 2, "page": 3}).json()
+
+    assert first["total"] == 5 and first["page"] == 1 and first["page_size"] == 2
+    assert [item["question"] for item in first["items"]] == ["问题4", "问题3"]
+    assert [item["question"] for item in second["items"]] == ["问题2", "问题1"]
+    assert [item["question"] for item in last["items"]] == ["问题0"]
+    # 越界页：空列表但总数仍给出，前端据此收住「下一页」
+    over = admin.get("/v1/admin/records", params={"limit": 2, "page": 9}).json()
+    assert over["items"] == [] and over["total"] == 5
+    # 页码非法值被接口挡下
+    assert admin.get("/v1/admin/records", params={"page": 0}).status_code == 422
+
+
 def test_qa_record_handled_toggle_and_delete():
     settings = make_settings()
     make_client(qa=FakeQA(), settings=settings, as_role="user").post(

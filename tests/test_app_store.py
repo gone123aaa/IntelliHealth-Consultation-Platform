@@ -132,6 +132,26 @@ def test_message_keeps_graph_trace_and_cypher(tmp_path: Path):
     assert message["cypher"] == "MATCH (d:Disease) RETURN d.name AS name"
 
 
+def test_recent_qa_pages_and_counts_with_filters(tmp_path: Path):
+    store = AppStore(tmp_path / "app.db")
+    for index in range(1, 8):
+        write_qa(store, index)
+
+    first = store.recent_qa(limit=3)
+    second = store.recent_qa(limit=3, offset=3)
+    assert [row["question"] for row in first] == ["q7", "q6", "q5"]
+    assert [row["question"] for row in second] == ["q4", "q3", "q2"]
+    # 越界页码返回空列表，总数照给
+    assert store.recent_qa(limit=3, offset=99) == []
+    assert store.qa_count() == 7
+
+    write_qa(store, 8, status="insufficient")
+    assert store.qa_count(status="poor") == 1
+    assert store.qa_count(status="ok") == 7
+    assert store.qa_count(graph_path="template") == 0
+    assert len(store.recent_qa(status="poor", limit=1)) == 1
+
+
 def test_qa_handled_toggle_and_clear(tmp_path: Path):
     store = AppStore(tmp_path / "app.db")
     write_qa(store, 1)
