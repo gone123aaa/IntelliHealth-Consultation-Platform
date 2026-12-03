@@ -192,13 +192,13 @@ class ChatRequest(BaseModel):
 
     Attributes:
         question: 自然语言健康问题，1~500 字符。
-        mode: 执行模式，缺省 auto 表示由服务端按意图自动路由；工具模式暂未开放。
+        mode: 执行模式，缺省 auto 表示由服务端按意图自动路由。
     """
 
     question: str = Field(min_length=1, max_length=500, description="自然语言健康问题")
-    mode: Literal["auto", "rag", "graph", "hybrid"] = Field(
+    mode: Literal["auto", "rag", "graph", "hybrid", "agent"] = Field(
         default="auto",
-        description="执行模式：auto 自动路由 / rag 文献 / graph 图谱 / hybrid 双路；工具模式暂未开放",
+        description="执行模式：auto 自动路由 / rag 文献 / graph 图谱 / hybrid 双路 / agent 工具调用",
     )
 
 

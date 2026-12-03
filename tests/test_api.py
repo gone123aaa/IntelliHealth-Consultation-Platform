@@ -208,11 +208,13 @@ def test_chat_rejects_empty_question():
     assert r.json()["error"]["code"] == "invalid_request"
 
 
-def test_chat_rejects_agent_mode():
-    """工具模式暂未开放：HTTP 面直接 422，但领域层实现仍保留。"""
-    r = make_client(qa=FakeQA()).post("/v1/chat", json={"question": "高血压", "mode": "agent"})
-    assert r.status_code == 422
-    assert r.json()["error"]["code"] == "invalid_request"
+def test_chat_accepts_agent_mode():
+    """工具调用模式已恢复：HTTP 面接受，回显的 mode 就是 agent。"""
+    qa = FakeQA()
+    r = make_client(qa=qa).post("/v1/chat", json={"question": "高血压", "mode": "agent"})
+    assert r.status_code == 200
+    assert r.json()["meta"]["mode"] == "agent"
+    assert qa.modes == ["agent"]
 
 
 def test_admin_cannot_chat():
@@ -274,10 +276,10 @@ def test_admin_health_and_config():
     body = make_client(as_role="admin").get("/v1/admin/config").json()
     keys = {item["key"] for item in body["items"]}
     assert "hybrid_doc_top_k" in keys
-    # 工具模式下线后，它的三个旋钮不再出现在配置表里
-    assert not {"agent_timeout_s", "agent_max_steps", "agent_max_tool_calls"} & keys
+    # 工具模式恢复后，它的三个旋钮回到配置表；max_tool_calls 仍只读
+    assert {"agent_timeout_s", "agent_max_steps", "agent_max_tool_calls"} <= keys
     editable = {item["key"] for item in body["items"] if item["editable"]}
-    assert editable == {"hybrid_doc_top_k"}
+    assert editable == {"agent_timeout_s", "agent_max_steps", "hybrid_doc_top_k"}
     assert make_client(as_role="admin").get("/v1/admin/health").status_code == 200
 
 
@@ -289,10 +291,14 @@ def test_config_patch_is_whitelisted():
     blocked = client.patch("/v1/admin/config", json={"key": "deepseek_api_key", "value": "x"})
     assert blocked.status_code == 400
     assert blocked.json()["error"]["code"] == "setting_not_editable"
-    # 已下线的 agent_* 仍可转换类型，但界面上没有入口，接口也不该接受
-    hidden = client.patch("/v1/admin/config", json={"key": "agent_timeout_s", "value": "7.5"})
-    assert hidden.status_code == 400
-    assert hidden.json()["error"]["code"] == "setting_not_editable"
+    # 只在展示列表、但不在白名单里的项也不能改
+    readonly = client.patch("/v1/admin/config", json={"key": "agent_max_tool_calls", "value": "3"})
+    assert readonly.status_code == 400
+    assert readonly.json()["error"]["code"] == "setting_not_editable"
+    # 工具模式恢复后，超时与步数重新可改
+    timeout = client.patch("/v1/admin/config", json={"key": "agent_timeout_s", "value": "7.5"})
+    assert timeout.status_code == 200
+    assert any(item["key"] == "agent_timeout_s" and item["value"] == "7.5" for item in timeout.json()["items"])
 
 
 def test_config_patch_rejects_bad_value():

@@ -308,11 +308,13 @@ def create_app(container: Container | None = None) -> FastAPI:
             ),
         )
 
-    # 管理端展示的配置项：只读的是运行参数，可写的是白名单里的三项。
+    # 管理端展示的配置项：只读的是运行参数，可写的是白名单里的两项。
     # 任何密钥（API key、数据库口令、JWT secret）都不出现在这里。
-    # agent_* 三项随工具模式一起下线：界面上已经没有那个模式，留着就是三个改了也不生效的旋钮。
     DISPLAY_SETTINGS = (
+        "agent_timeout_s",
+        "agent_max_steps",
         "hybrid_doc_top_k",
+        "agent_max_tool_calls",
         "graph_topk",
         "final_topk",
         "auto_strategy",

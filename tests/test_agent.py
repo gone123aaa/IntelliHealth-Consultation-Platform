@@ -109,6 +109,20 @@ def test_agent_runs_alternate_intents_for_multi_question():
     assert "啤酒" in answer.text
 
 
+def test_agent_marks_degraded_when_compose_fails():
+    """模型配了但调用失败：状态必须是 degraded，且不能把整段文献原文倒出来。"""
+    from tests.test_rag_service import make_hit
+
+    llm = FakeLLM(raises=RuntimeError("boom"))
+    agent = MultiHopAgent(IntentGraph(), retriever=StubRetriever([make_hit()]), llm=llm)
+    question, classification = make_question("感冒吃什么药？这些药分别属于哪个厂家生产的？")
+    answer = agent.answer(question, classification)
+    assert answer.status is AnswerStatus.DEGRADED
+    assert answer.degraded is True
+    assert "生成模型不可用" in answer.text
+    assert len(answer.text) < 500
+
+
 def test_agent_removes_invalid_citations():
     llm = FakeLLM("感冒可使用感冒灵颗粒[1]，具体请遵医嘱[9]。")
     agent = MultiHopAgent(IntentGraph(), retriever=None, llm=llm)

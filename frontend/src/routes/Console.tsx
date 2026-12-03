@@ -9,19 +9,20 @@ import {
   MODE_LABELS,
   ROUTE_LABELS,
   TIMING_ORDER,
+  type AgentTraceItem,
   type ChatResponse,
   type ChatStatus,
   type EvidenceItem,
 } from '../lib/types'
 import styles from './Console.module.css'
 
-/** 界面上开放的三种模式；工具模式代码保留、入口关闭。 */
-const MODES: ConsoleMode[] = ['rag', 'graph', 'hybrid']
+/** 界面上开放的四种模式。 */
+const MODES: ConsoleMode[] = ['rag', 'graph', 'hybrid', 'agent']
 const START_MODE: ConsoleMode = 'hybrid'
 const MAX_CHARS = 500
 
 function isMode(value: string | null): value is ConsoleMode {
-  return value === 'rag' || value === 'graph' || value === 'hybrid'
+  return value === 'rag' || value === 'graph' || value === 'hybrid' || value === 'agent'
 }
 
 /** 每个模式各有一份会话：切换选项卡看的是那一份，不是同一份被覆盖。 */
@@ -39,7 +40,7 @@ function blankSlot(): Slot {
 }
 
 function blankSlots(): Record<ConsoleMode, Slot> {
-  return { rag: blankSlot(), graph: blankSlot(), hybrid: blankSlot() }
+  return { rag: blankSlot(), graph: blankSlot(), hybrid: blankSlot(), agent: blankSlot() }
 }
 
 function stageOf(item: EvidenceItem): 'graph' | 'rag' {
@@ -70,6 +71,14 @@ function modeLabel(value: string | null): string {
 const STATUS_LABELS: Partial<Record<ChatStatus, string>> = {
   insufficient: '依据不足',
   error: '无法回答',
+}
+
+/** 加载中文案：按模式区分，让用户知道"它在干什么"，而不是只有一个转圈。 */
+const LOADING_HINT: Record<ConsoleMode, string> = {
+  rag: '正在检索文献',
+  graph: '正在查询知识图谱',
+  hybrid: '正在查询图谱并检索文献',
+  agent: '正在选择工具并逐条查证',
 }
 
 const CITE = /^\[(\d+)\]$/
@@ -109,6 +118,44 @@ function renderAnswer(text: string, onCite: (n: number) => void) {
       {withCitations(sentence, `s${index}`, onCite)}
     </span>
   ))
+}
+
+/** 工具调用参数压成一行：只给人看，不追求可解析。 */
+function formatArgs(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .join(' · ')
+}
+
+/**
+ * 工具调用轨迹：agent 模式唯一的过程可视化。
+ *
+ * 列表为空时要明确说出来——那说明模型没真的调工具，而是回到了固定编排；
+ * 不说的话，用户会以为这次回答也是「一步步查出来的」。
+ */
+function ToolTrace({ trace }: { trace: AgentTraceItem[] }) {
+  if (trace.length === 0) {
+    return (
+      <p className={styles.traceEmpty}>
+        本次没有工具调用记录：回答来自固定编排的回退链路，不是模型自己查的。
+      </p>
+    )
+  }
+  return (
+    <div className={styles.trace}>
+      <p className={styles.traceHead}>工具调用 · {trace.length} 次</p>
+      <ol className={styles.traceList}>
+        {trace.map((call, index) => (
+          <li key={`${call.tool}-${index}`} className={styles.traceItem} data-ok={call.ok}>
+            <span className={styles.traceTool}>{call.tool}</span>
+            <span className={styles.traceArgs}>{formatArgs(call.args)}</span>
+            <span className={`${styles.traceMs} tnum`}>{call.ms} ms</span>
+            {!call.ok && call.note && <span className={styles.traceNote}>{call.note}</span>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
 }
 
 export default function Console() {
@@ -337,11 +384,7 @@ export default function Console() {
             <div className={styles.pending}>
               <p className={styles.pendingQ}>{active.question}</p>
               <p className={styles.pendingHint}>
-                {mode === 'rag'
-                  ? '正在检索文献'
-                  : mode === 'graph'
-                    ? '正在查询知识图谱'
-                    : '正在查询图谱并检索文献'}
+                {LOADING_HINT[mode]}
                 {active.slow ? '——首次会加载本地模型，可能需要二十秒' : ''}
               </p>
               <div className={styles.skeleton} />
@@ -415,6 +458,8 @@ export default function Console() {
                   ))}
                 </div>
               )}
+
+              {active.answer.meta.mode === 'agent' && <ToolTrace trace={active.answer.meta.agent_trace} />}
 
               {active.answer.disclaimer && <p className={styles.disclaimer}>{active.answer.disclaimer}</p>}
             </article>

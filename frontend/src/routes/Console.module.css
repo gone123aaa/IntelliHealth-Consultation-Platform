@@ -19,6 +19,8 @@
 
 /* --- 左栏：历史 --- */
 .rail {
+  /* 同 .thread：左栏内容再长也不能把整页撑高 */
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-5);
@@ -203,6 +205,8 @@
 }
 
 .thread {
+  /* 网格行默认 min-height:auto，长答案会把整列撑高、把输入框顶出视口 */
+  min-height: 0;
   overflow-y: auto;
   padding: var(--sp-7) var(--sp-6);
 }
@@ -483,6 +487,78 @@
   border-radius: var(--radius-console);
 }
 
+/* --- agent 模式的工具轨迹 --- */
+.trace {
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-md);
+  background: var(--rice-sunken);
+}
+
+.traceHead {
+  margin-bottom: var(--sp-2);
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+  letter-spacing: 0.08em;
+}
+
+.traceList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 工具名固定宽度，参数占剩余空间，耗时不折行 */
+.traceItem {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) auto;
+  gap: var(--sp-3);
+  align-items: baseline;
+  font-size: var(--fs-12);
+}
+
+.traceTool {
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.traceArgs {
+  overflow: hidden;
+  color: var(--ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.traceMs {
+  color: var(--ink-faint);
+}
+
+.traceNote {
+  grid-column: 1 / -1;
+  color: var(--cinnabar);
+}
+
+/* 工具调用失败的条目：左侧一道朱砂线，一眼能扫到 */
+.traceItem[data-ok='false'] {
+  border-left: 2px solid var(--cinnabar);
+  padding-left: var(--sp-2);
+}
+
+.traceItem[data-ok='false'] .traceTool {
+  color: var(--cinnabar);
+}
+
+/* 没有工具记录：说明这次其实是回退链路答的 */
+.traceEmpty {
+  margin-top: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 2px solid var(--mist);
+  background: rgba(108, 140, 132, 0.08);
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+  line-height: 1.8;
+}
+
 /* 免责声明不再是一行小字：涉及用药的问题会在这里多一句就诊指引 */
 .disclaimer {
   margin-top: var(--sp-5);
@@ -656,6 +732,7 @@
 
 /* --- 右栏：依据 --- */
 .evidence {
+  min-height: 0;
   padding: var(--sp-5) var(--sp-4);
   overflow-y: auto;
 }

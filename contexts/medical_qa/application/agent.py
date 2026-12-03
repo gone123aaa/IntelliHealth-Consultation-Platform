@@ -73,6 +73,7 @@ class AgentState(TypedDict, total=False):
         facts: 已收集的图谱事实。
         documents: 文献召回结果。
         answer_text: 综合后的回答正文。
+        compose_degraded: 综合阶段是否降级（模型未参与，正文是原始片段拼接）。
     """
 
     question: str
@@ -83,6 +84,7 @@ class AgentState(TypedDict, total=False):
     facts: list[dict[str, Any]]
     documents: list[DocumentHit]
     answer_text: str
+    compose_degraded: bool
 
 
 class MultiHopAgent:
@@ -230,12 +232,12 @@ class MultiHopAgent:
             state: 当前状态。
 
         Returns:
-            更新后的状态（answer_text）。
+            更新后的状态（answer_text / compose_degraded）。
         """
         facts = state.get("facts") or []
         documents = state.get("documents") or []
-        text = self._compose(state["question"], facts, documents)
-        return {"answer_text": text}
+        text, degraded = self._compose(state["question"], facts, documents)
+        return {"answer_text": text, "compose_degraded": degraded}
 
     # --- 对外 ---
     def answer(self, question: Question, classification: Classification) -> Answer:
@@ -282,7 +284,11 @@ class MultiHopAgent:
         facts = final.get("facts") or []
         documents = final.get("documents") or []
         text = (final.get("answer_text") or "").strip()
+        compose_degraded = bool(final.get("compose_degraded"))
+        # 模型没参与的「答案」只是片段拼接：状态必须是 degraded，不能报 ok
         status = AnswerStatus.OK if text else AnswerStatus.INSUFFICIENT
+        if text and compose_degraded:
+            status = AnswerStatus.DEGRADED
 
         # 依据正文实际引用到的编号决定证据条数
         cited = cited_indices(text, len(documents))
@@ -314,7 +320,8 @@ class MultiHopAgent:
                 intent=classification.intent.value,
                 route=Route.AGENT,
                 evidence=tuple(evidence),
-                degraded=not (self._llm and getattr(self._llm, "available", False)),
+                degraded=compose_degraded
+                or not (self._llm and getattr(self._llm, "available", False)),
             ),
             disclaimer=DISCLAIMER,
             elapsed_ms=int((time.perf_counter() - started) * 1000),
@@ -365,7 +372,7 @@ class MultiHopAgent:
             "text": text,
         }
 
-    def _compose(self, question: str, facts: list[dict], documents: list[DocumentHit]) -> str:
+    def _compose(self, question: str, facts: list[dict], documents: list[DocumentHit]) -> tuple[str, bool]:
         """把事实与文献拼成提示词并调用 LLM 综合。
 
         Args:
@@ -374,7 +381,7 @@ class MultiHopAgent:
             documents: 文献召回结果。
 
         Returns:
-            综合后的正文；LLM 不可用或失败时返回事实清单。
+            `(正文, 是否降级)`；模型不可用或调用失败时正文是原始片段拼接，降级为 True。
         """
         fact_lines = "\n".join(f"- {fact['text']}" for fact in facts)
         doc_lines = "\n".join(
@@ -382,8 +389,9 @@ class MultiHopAgent:
             for i, hit in enumerate(documents, start=1)
         )
         if not fact_lines and not doc_lines:
-            return "现有资料中没有找到与该问题直接相关的内容。"
+            return "现有资料中没有找到与该问题直接相关的内容。", False
 
+        degraded = False
         llm_ready = self._llm is not None and getattr(self._llm, "available", False)
         if llm_ready:
             user = (
@@ -395,8 +403,10 @@ class MultiHopAgent:
             except Exception as exc:
                 logger.warning("agent compose failed: %s", type(exc).__name__)
                 text = self._fallback_text(fact_lines, doc_lines)
+                degraded = True
         else:
             text = self._fallback_text(fact_lines, doc_lines)
+            degraded = True
 
         # 统一清洗越界引用并追加依据提示
         check = sanitize_citations(text, len(documents))
@@ -412,22 +422,26 @@ class MultiHopAgent:
             notes.append(report.note)
         if notes:
             text = f"{text}\n\n（{'；'.join(notes)}）"
-        return text
+        return text, degraded
 
     @staticmethod
     def _fallback_text(fact_lines: str, doc_lines: str) -> str:
         """LLM 不可用时的降级拼接。
+
+        只摘前三条、每条截断到 120 字：这一段是「模型没参与」时的兜底，
+        把整段 OCR 原文倒出来既读不下去，也会被误当成正式回答。
 
         Args:
             fact_lines: 已拼接的图谱事实文本。
             doc_lines: 已拼接的文献摘录文本。
 
         Returns:
-            事实与文献直接拼接的正文。
+            事实与文献片段拼接的正文。
         """
         parts: list[str] = []
         if fact_lines:
             parts.append(fact_lines)
         if doc_lines:
-            parts.append(f"相关文献资料：\n{doc_lines}")
+            snippets = [line[:120] for line in doc_lines.splitlines() if line.strip()][:3]
+            parts.append("相关文献资料（生成模型不可用，以下为检索片段）：\n" + "\n".join(snippets))
         return "\n\n".join(parts)

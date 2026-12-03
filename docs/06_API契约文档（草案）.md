@@ -1,4 +1,4 @@
-﻿# API 契约文档（草案）
+# API 契约文档（草案）
 
 > ⚠️ **本文档是草案，不是最终契约。**
 >
@@ -158,7 +158,7 @@
 | `document` | 来自文献召回（`title` 为标题或文件名，`detail` 形如 `[1] 第23页`，`source` 为源文件名） |
 | `model` | **预留值，当前永不返回** ❓（见 A3） |
 
-### 2.5 `mode`（v1 新增，5 个值；v3 起接口只接受 4 个）
+### 2.5 `mode`（v1 新增，5 个值）
 
 | 值 | 含义 | 状态 |
 | --- | --- | --- |
@@ -166,10 +166,10 @@
 | `rag` | 仅文献检索，不触碰图谱 | 已实现 |
 | `graph` | 仅知识图谱（模板 Cypher + NL2Cypher，执行前强验证） | 已实现 |
 | `hybrid` | 图谱 + 文献双路（两段式） | 已实现 |
-| `agent` | 模型自主工具调用 | **v3 起接口拒绝（422）**：实现与枚举保留，`parse_mode("agent")` 仍可用，仅 HTTP 面关闭 |
+| `agent` | 模型自主工具调用 | 已实现；v3 曾临时关闭接口，**当日恢复** |
 
 > **两个缺省值不要混**：服务端缺省 `auto`（向后兼容老调用方）；控制台前端**总是显式传 mode**，缺省 `hybrid`。`auto` 不出现在界面上。
-> 控制台 v3 起只渲染 `rag` / `graph` / `hybrid` 三个选项卡，见 `docs/07` 顶部的状态说明。
+> 控制台自 v2.3 起恢复四个选项卡，见 `docs/07` 顶部的状态说明。
 
 ### 2.6 `meta.timings` 的键（v1 新增，**钉死，不得漂移**）
 
@@ -203,7 +203,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 1 | GET | `/` | 服务元信息 | 无 | v0 已实现 |
 | 2 | GET | `/health` | 依赖健康检查（浅检） | 无 | v0 已实现 |
-| 3 | POST | `/v1/chat` | 问答（核心） | 登录用户 | v0/v1 实现；v2 加登录；v3 拒绝管理员与 agent |
+| 3 | POST | `/v1/chat` | 问答（核心） | 登录用户 | v0/v1 实现；v2 加登录；v3 拒绝管理员；v4 恢复 `agent` |
 | 4 | POST | `/v1/admin/reindex` | 触发向量库重建 | 管理员 | v0 已实现 |
 | 5 | GET | `/v1/admin/reindex` | 查询重建状态 | 管理员 | v0 已实现；v3 增进度与上次构建 |
 | 6 | POST | `/v1/auth/login` | 登录 | 无 | v2 已实现 |
@@ -429,14 +429,13 @@ v1 增加（可选，向后兼容）：
 }
 ```
 
-#### 角色与模式约束（v3）
+#### 角色与模式约束（v3，agent 已恢复）
 
 | 情况 | 结果 |
 | --- | --- |
 | 未登录 | 401 `unauthenticated` |
 | 管理员账号调用 | **403 `admin_no_chat`**，提示「管理员账号不提供问答功能，请使用咨询人员账号。」 |
-| `mode=agent` | **422 `invalid_request`**（工具模式在接口层已关闭，见 §2.5） |
-| 其余非法 mode | 422 `invalid_request` |
+| 非法 mode | 422 `invalid_request` |
 
 每次调用（含失败）都会写一条问答记录（§4.11），响应头带 `X-Request-Id`（§4.12）。
 涉及用药/诊疗决策的问题，`disclaimer` 会追加一句就诊指引（`domain/guardrail/boundary.py::RISK_DISCLAIMER`）。
@@ -551,8 +550,8 @@ v1 增加（可选，向后兼容）：
 ```
 
 - `source`：`env`（来自配置文件的生效值）或 `override`（在线改过，存 SQLite）。
-- **只有界面上看得见的项才可能被改**：可改白名单仅 `hybrid_doc_top_k` 一项，且必须同时出现在展示列表里。
-  三项 `agent_*` 随工具模式一起下线，既不再展示，也不再接受 `PATCH`（400 `setting_not_editable`）。
+- **只有界面上看得见的项才可能被改**：可改白名单为 `hybrid_doc_top_k`、`agent_timeout_s`、`agent_max_steps` 三项，
+  且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。四项 `agent_*`/`hybrid_*` 都在**每次请求时读取**，改完立即生效。
 - `PATCH` 请求体 `{ "key": "...", "value": "..." }`；不可改 400 `setting_not_editable`，类型转换失败 400 `invalid_setting_value`。
 
 ### 4.10 `GET /v1/admin/errors` — 异常日志（管理员）
@@ -637,6 +636,7 @@ v1 增加（可选，向后兼容）：
 | v1.1 | 2026-12-02 | **行为变更**：检索两路全挂时 `status` 由 `insufficient` 改为 `error`（不再把服务故障说成"没有资料"）；单路降级置 `degraded=true` 并在 `meta.notes` 说明。依据检查异常不再阻断回答 | 客户端若按 `insufficient` 判定"无资料"需同步（见 §5.1） |
 | v2 | 2026-12-03 | **破坏性变更**：`POST /v1/chat` 需要登录；`/v1/admin/*` 从静态口令改为管理员角色；新增 `/v1/auth/login|logout|me`、`/v1/admin/health|config|errors`；错误码新增 `unauthenticated` / `bad_credentials` / `forbidden` / `setting_not_editable` / `invalid_setting_value` / `auth_not_configured` | 所有调用方需先登录并携带 Cookie；`X-Admin-Token` 失效 |
 | v3 | 2026-12-03 | **破坏性变更**：`mode=agent` 返回 422（实现层保留）；管理员调用 `/v1/chat` 返回 403 `admin_no_chat`；`/v1/admin/config` 只展示且只接受 `hybrid_doc_top_k` 的在线修改。**增量**：`X-Request-Id`；`/v1/admin/health/deep`；`/v1/admin/records` 三个接口；`/v1/admin/errors` 增 `request_id`/`detail`/`mode`；重建状态增 `progress`/`error_detail`/`last_build` | 仍在用 `agent` 的调用方需改；其余向后兼容 |
+| v4 | 2026-12-03 | **恢复**：`mode=agent` 重新可用；`/v1/admin/config` 恢复展示 `agent_*` 三项（两项可改、一项只读）。**行为修正**：确定性回退的答案由 `ok` 改为 `degraded`，正文只保留前 3 条检索片段 | 相对 v3 是回滚式变更；前端恢复第四个选项卡 |
 
 ---
 
@@ -649,7 +649,8 @@ v1 增加（可选，向后兼容）：
 5. **`intent` 用枚举值做逻辑，用中文表做展示**，不要反查中文。
 6. **`answer` 里可能含 `[1]` `[2]` 引用标记**，需在渲染时与 `evidence` 序号对齐；标号越界的情况服务端已清洗，前端不必再校验。
 7. **不支持多轮**，历史记录是前端本地能力，不要期待服务端记住上下文。
-8. **`mode=agent` 已下线**（v3）：前端不再提供入口，接口返回 422。若日后恢复，它需要单独给更长的超时（25 s）并展示分阶段进度（读 `meta.timings` 只能拿到最终值，过程中需要前端自己的假进度或流式改造——❓ A9）。
+8. **`mode=agent` 需要单独的等待体验**：它是最慢的一种（实测 3.5–8 s），且可能退回确定性编排。
+   前端要展示 `meta.agent_trace`（工具名 / 参数 / 耗时 / 是否成功）；**`agent_trace` 为空时说明这次是回退链路的答案**，必须显式说明。
 9. **会话是 HttpOnly Cookie**：`fetch` 必须带同源凭据（`credentials: 'same-origin'`），前端读不到令牌，也不要在 `localStorage` 里存任何凭据。
 10. **401 统一跳登录**：任何接口返回 401 就清空本地会话状态并跳 `/login?next=<当前路径>`，不要显示成"请求失败"。
 
