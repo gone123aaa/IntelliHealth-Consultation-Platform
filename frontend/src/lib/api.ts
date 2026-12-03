@@ -171,6 +171,11 @@ export function deleteConversation(id: string): Promise<void> {
   return request<void>(`/v1/conversations/${id}`, { method: 'DELETE' })
 }
 
+/** 清空当前账号的全部会话与消息；管理员问答记录不受影响。 */
+export function clearConversations(): Promise<{ deleted: number }> {
+  return request<{ deleted: number }>('/v1/conversations', { method: 'DELETE' })
+}
+
 // --- 管理端 ---
 
 export function adminHealth(): Promise<HealthResponse> {

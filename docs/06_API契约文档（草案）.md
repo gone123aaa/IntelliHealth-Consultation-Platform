@@ -221,6 +221,7 @@
 | 18 | GET | `/v1/conversations/{id}` | 会话详情（全部消息） | 登录用户 | **v5 新增** |
 | 19 | PATCH | `/v1/conversations/{id}` | 重命名 | 登录用户 | **v5 新增** |
 | 20 | DELETE | `/v1/conversations/{id}` | 删除会话与消息 | 登录用户 | **v5 新增** |
+| 21 | DELETE | `/v1/conversations` | 清空我的全部会话与消息 | 登录用户 | **v10 新增** |
 
 另有 FastAPI 自动文档：`GET /docs`（Swagger UI）、`GET /openapi.json`。**不承诺**其稳定性，前端不得依赖。
 
@@ -618,22 +619,31 @@ v1 增加（可选，向后兼容）：
 
 每个响应都带 `X-Request-Id: <8 位十六进制>`。异常日志里同名字段即此值；前端报错时可把它显示出来，运维据此定位。
 
-### 4.13 会话与多轮上下文（v5 新增）
+### 4.13 会话与多轮上下文（v5 新增，v10 收紧为单模式）
 
-**模型**：会话是容器，里面按模式分成四条线程；每条消息带 `mode`，同一会话里四个模式互不干扰。
+**模型（v10）**：**一个会话只有一种检索方式**。方式由首问决定、写进 `conversation.mode`，之后不许变；
+想换方式提问就是新建会话。
 
 ```json
 POST /v1/conversations {"title": "高血压用药"}
-→ 201 {"id": "a1b2c3d4", "title": "高血压用药", "created_at": "…", "updated_at": "…", "message_count": 0}
+→ 201 {"id": "a1b2c3d4", "title": "高血压用药", "created_at": "…", "updated_at": "…",
+       "message_count": 0, "mode": null}
 ```
 
-- `GET /v1/conversations` → `{"items": […]}`，按 `updated_at` 倒序，最多 50 条/人。
-- `GET /v1/conversations/{id}` → 摘要 + `messages`（全部线程，按写入顺序）；每条消息含
+- `GET /v1/conversations` → `{"items": […]}`，按 `updated_at` 倒序，最多 50 条/人；每条带 `mode`。
+- `GET /v1/conversations/{id}` → 摘要 + `messages`（按写入顺序）；每条消息含
   `mode / role / text / status / resolved_question / evidence / notes / agent_trace / elapsed_ms`；
   **v8** 起另带 `graph_path / gate / cypher`（与当次响应一致，刷新后仍可回显生成的查询）。
+- `mode` 的三种取值形态：① 新建且还没提问 → `null`；② 正常 → `graph` 之类；
+  ③ **老会话**（v10 之前创建，`conversation.mode` 为 NULL）→ 服务端按**首条消息**的 `mode` 现算，
+  所以这批数据里仍可能出现「一个会话混过多种模式」的历史事实，但 API 口径统一为「首条」。
 - **只允许本人访问**：别人的会话一律 404 `conversation_not_found`，不区分「不存在」与「不是你的」。
 - 新建超过每人上限时先回收最旧的**空会话**；仍超限返回 409 `too_many_conversations`。
 - 单会话消息上限 50 条（一问一答算两条），超出返回 409 `conversation_full`。
+- **v10 新增 `DELETE /v1/conversations`**：清空当前账号的全部会话与消息，返回 `{"deleted": n}`。
+  它**不动** `qa_record`（管理员问答记录是审计流水，有自己的一键清空）。
+- **v10 新增 409 `conversation_mode_mismatch`**：带上 `conversation_id` 却换了 `mode`。
+  前端应当在切换模式后提问时**不带** `conversation_id`（由服务端建新会话），这条错误码是给脚本兜底的。
 
 **`POST /v1/chat` 的增量**：
 
@@ -696,6 +706,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v7 | 2026-12-03 | **增量**：`agent` 模式也记录 `meta.graph_path` / `meta.gate`（按工具实际走过的图谱路径，生成式优先；结果被锚定校验丢弃时 `gate=result_not_anchored`）；`nl2cypher` 工具要求 `entity` 参数、且结果必须沿一跳连回该实体，否则以 `ok=false, note=result_not_anchored` 回填给模型 | 向后兼容；agent 中不带 `entity` 的生成调用会拿到 `missing_entity` 错误，模型通常下一轮补上 |
 | v8 | 2026-12-03 | **增量**：`meta.cypher`（生成式查询回显，≤500 字）；`/v1/admin/records` 增 `graph_path` 筛选与 `summary` 本页分布；会话消息（`GET /v1/conversations/{id}`）增 `graph_path` / `gate` / `cypher`，刷新后仍可回显 | 纯增量；`graph_path=drop` 这类非枚举值返回 422，避免拼错参数静默返回全量 |
 | v9 | 2026-12-03 | **增量**：`/v1/admin/records` 增 `page` 入参与 `total` / `page` / `page_size` 出参，管理端问答记录改为分页（每页 20 条，`limit` 默认值同步改为 20）；`page=0` 返回 422，越界页返回空列表但 `total` 照给 | 纯增量；不带 `page` 的老调用等价于第 1 页；不带 `limit` 的老调用从 50 条变 20 条（`/v1/admin/errors` 仍是 50） |
+| v10 | 2026-12-03 | **破坏性语义变更**：一个会话只有一种检索方式——`conversation.mode` 由首问锁定，带上 `conversation_id` 换 `mode` 提问返回 409 `conversation_mode_mismatch`。**增量**：会话列表与详情增 `mode`（老会话按首条消息现算，只加列不回填）；新增 `DELETE /v1/conversations` 清空本人全部会话 | 前端必须改：换模式提问时**不带** `conversation_id`。旧脚本若在同一会话里切模式会被 409 拒绝，这是有意的（原来那样写会让「这条会话是什么方式」失去意义） |
 
 ---
 

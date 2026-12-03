@@ -90,6 +90,8 @@ export interface ConversationItem {
   created_at: string
   updated_at: string
   message_count: number
+  /** 会话的检索方式，由首问锁定；老会话由服务端按首条消息现算。空会话为 null。 */
+  mode?: string | null
 }
 
 export interface ConversationDetail extends ConversationItem {

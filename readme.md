@@ -38,7 +38,7 @@ Python 3.13 · FastAPI · LangChain · Neo4j · Milvus Lite · BGE-M3 · React 1
 
 | 控制台 | 管理页 |
 | --- | --- |
-| ![控制台](screenshots/console-v4.png) | ![管理页](screenshots/admin-v5.png) |
+| ![控制台](screenshots/console-v6.png) | ![管理页](screenshots/admin-v5.png) |
 
 | 登录 | 被护栏拒绝时 |
 | --- | --- |

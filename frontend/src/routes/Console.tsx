@@ -4,6 +4,7 @@ import {
   ApiError,
   TIMEOUT_MS,
   ask,
+  clearConversations,
   deleteConversation,
   getConversation,
   listConversations,
@@ -176,6 +177,11 @@ export default function Console() {
 
   const [conversations, setConversations] = useState<ConversationItem[]>([])
   const [conversationId, setConversationId] = useState<string | null>(null)
+  /**
+   * 当前会话锁定的检索方式。服务端保证一个会话只有一种模式：
+   * 它由首问决定，切到别的模式提问会新建会话，所以这里要和 `mode` 分开存。
+   */
+  const [conversationMode, setConversationMode] = useState<ConsoleMode | null>(null)
   const [threads, setThreads] = useState<Threads>(emptyThreads)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState<Partial<Record<ConsoleMode, boolean>>>({})
@@ -207,19 +213,36 @@ export default function Console() {
     }
   }, [])
 
-  const openConversation = useCallback(async (id: string) => {
-    const detail = await getConversation(id)
-    const next = emptyThreads()
-    for (const message of detail.messages) {
-      if (isMode(message.mode)) next[message.mode].push(message)
-    }
-    setThreads(next)
-    setConversationId(id)
-    setActiveCite(null)
-  }, [])
+  const openConversation = useCallback(
+    async (id: string) => {
+      const detail = await getConversation(id)
+      const next = emptyThreads()
+      for (const message of detail.messages) {
+        if (isMode(message.mode)) next[message.mode].push(message)
+      }
+      setThreads(next)
+      setConversationId(id)
+      setActiveCite(null)
+      // 点开就落到这条会话自己的检索方式上：否则中栏是别的模式的空线程，看起来像「点了没反应」
+      const locked = isMode(detail.mode ?? null) ? (detail.mode as ConsoleMode) : null
+      setConversationMode(locked)
+      if (locked) {
+        setParams(
+          (prev) => {
+            const search = new URLSearchParams(prev)
+            search.set('mode', locked)
+            return search
+          },
+          { replace: true },
+        )
+      }
+    },
+    [setParams],
+  )
 
   const startNewConversation = useCallback(() => {
     setConversationId(null)
+    setConversationMode(null)
     setThreads(emptyThreads())
     setActiveCite(null)
     setInput('')
@@ -247,13 +270,17 @@ export default function Console() {
       setInput('')
       patch(target, { pending: question, error: undefined, busy: true, slow: false })
 
+      // 会话锁定单一模式：换到别的模式提问不是"续写"，而是新开一个会话
+      const keepsThread = conversationMode === null || conversationMode === target
+      const targetConversationId = keepsThread ? conversationId : null
+
       try {
         const response = await ask(question, target, {
-          conversationId,
+          conversationId: targetConversationId,
           signal: controller.signal,
         })
         if (!alive()) return
-        const nextId = response.conversation_id ?? conversationId
+        const nextId = response.conversation_id ?? targetConversationId
         if (nextId) {
           // 以服务端为准重新拉取：消息 id、改写后的问题、证据都在那边
           await openConversation(nextId)
@@ -275,7 +302,7 @@ export default function Console() {
         if (abortRefs.current[target] === controller) delete abortRefs.current[target]
       }
     },
-    [conversationId, navigate, openConversation, patch, refreshList, setSession],
+    [conversationId, conversationMode, navigate, openConversation, patch, refreshList, setSession],
   )
 
   // 首屏拉一次会话列表
@@ -344,10 +371,25 @@ export default function Console() {
     }
   }
 
+  const clearAll = async () => {
+    const count = conversations.length
+    if (count === 0) return
+    if (!window.confirm(`清空 ${count} 条会话？消息会一起删除，不可恢复。`)) return
+    try {
+      await clearConversations()
+      startNewConversation()
+      await refreshList()
+    } catch (error) {
+      setRailError(error instanceof ApiError ? error.message : '清空失败')
+    }
+  }
+
   const messages = threads[mode]
   const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant') ?? null
   const isBusy = Boolean(busy[mode])
   const error = errors[mode]
+  /** 已打开的会话锁着一种模式；切到别的模式时会提示「这一问会开新会话」 */
+  const modeConflict = conversationId !== null && conversationMode !== null && conversationMode !== mode
   const guide = MODE_GUIDES[mode]
   const activeGroup = PROMPT_GROUPS.find((item) => item.id === group) ?? PROMPT_GROUPS[0]
   const evidence = lastAssistant?.evidence ?? []
@@ -369,9 +411,20 @@ export default function Console() {
         </button>
         <div className={styles.railHead}>
           <span>会话</span>
-          <button type="button" className={styles.railClear} onClick={() => void refreshList()}>
-            刷新
-          </button>
+          <span className={styles.railActions}>
+            <button
+              type="button"
+              className={styles.railDanger}
+              onClick={() => void clearAll()}
+              disabled={conversations.length === 0}
+              title="清空我的全部会话，消息一起删除"
+            >
+              清空
+            </button>
+            <button type="button" className={styles.railClear} onClick={() => void refreshList()}>
+              刷新
+            </button>
+          </span>
         </div>
         {railError && <p className={styles.railError}>{railError}</p>}
         {conversations.map((item) => (
@@ -379,7 +432,10 @@ export default function Console() {
             <button type="button" className={styles.convItem} onClick={() => void tryOpen(item.id)}>
               <span className={styles.convTitle}>{item.title}</span>
               <span className={styles.convMeta}>
-                {item.message_count} 条 · {shortTime(item.updated_at)}
+                <span className={styles.convMetaText}>
+                  {item.message_count} 条 · {shortTime(item.updated_at)}
+                </span>
+                {item.mode && <span className={styles.convMode}>{modeLabel(item.mode)}</span>}
               </span>
             </button>
             <span className={styles.convActions}>
@@ -567,6 +623,11 @@ export default function Console() {
               void send(input, mode)
             }}
           >
+            {modeConflict && (
+              <p className={styles.modeHint}>
+                当前会话是「{modeLabel(conversationMode)}」；在「{MODE_ALIAS[mode]}」提问会新建一个会话。
+              </p>
+            )}
             <textarea
               className={styles.input}
               rows={1}
