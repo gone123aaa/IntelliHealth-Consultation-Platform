@@ -82,6 +82,20 @@ class GraphSchemaSpec:
                     names.append(bare)
         return tuple(names)
 
+    @property
+    def property_map(self) -> Mapping[str, tuple[str, ...]]:
+        """按标签返回允许的属性名（已去掉「(列表)」标注）。
+
+        执行前验证要用它判断 `d.xxx` 里的属性是否属于 Disease。
+
+        Returns:
+            标签 → 属性名元组。
+        """
+        return {
+            label: tuple(name.replace(_LIST_SUFFIX, "") for name in names)
+            for label, names in self.node_properties.items()
+        }
+
     def prompt(self) -> str:
         """生成 NL2Cypher 的 system prompt。
 

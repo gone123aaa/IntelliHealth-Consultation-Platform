@@ -65,17 +65,20 @@ class NL2Cypher:
     Attributes:
         _llm: 大模型端口。
         _limit: 生成语句的行数上限。
+        _timeout_s: 单次生成调用的超时（秒）。
     """
 
-    def __init__(self, llm: LLMPort, limit: int = 20) -> None:
+    def __init__(self, llm: LLMPort, limit: int = 20, timeout_s: float = 8.0) -> None:
         """初始化生成器。
 
         Args:
             llm: 大模型端口。
             limit: LIMIT 上限。
+            timeout_s: 单次生成调用的超时秒数；超时即视为生成失败，由调用方降级。
         """
         self._llm = llm
         self._limit = limit
+        self._timeout_s = timeout_s
 
     def generate(
         self,
@@ -104,7 +107,9 @@ class NL2Cypher:
         if hint:
             user += f"\n\n上一次生成的查询被拒绝，原因：{hint}\n请修正后重新只输出一段 Cypher。"
         try:
-            raw = self._llm.complete(SCHEMA_PROMPT, user, temperature=0.0)
+            raw = self._llm.complete(
+                SCHEMA_PROMPT, user, temperature=0.0, timeout_s=self._timeout_s
+            )
         except Exception as exc:  # LLM 适配器应抛 LLMUnavailable，这里兜底
             raise LLMUnavailableError("nl2cypher llm call failed", cause=exc) from exc
 

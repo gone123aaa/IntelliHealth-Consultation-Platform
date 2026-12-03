@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from typing import Any
 
 from contexts.medical_qa.domain.errors import LLMUnavailableError
 from contexts.medical_qa.domain.model import ToolRequest, ToolTurn
@@ -107,13 +108,21 @@ class DeepSeekLLM(LLMPort, ToolCallingPort):
             raise LLMUnavailableError("deepseek ping returned empty content")
         return self._settings.llm_model
 
-    def complete(self, system: str, user: str, *, temperature: float | None = None) -> str:
+    def complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        temperature: float | None = None,
+        timeout_s: float | None = None,
+    ) -> str:
         """执行一次单轮补全。
 
         Args:
             system: 系统提示词。
             user: 用户提示词。
             temperature: 可选采样温度，None 表示使用客户端默认值。
+            timeout_s: 本次调用的超时秒数，None 表示使用客户端默认超时。
 
         Returns:
             非空的模型输出文本（已去除首尾空白）。
@@ -129,9 +138,9 @@ class DeepSeekLLM(LLMPort, ToolCallingPort):
             client = self._get_client()
             messages = [SystemMessage(content=system), HumanMessage(content=user)]
             # 需要覆盖温度时通过 bind 生成一次性配置，不影响共享客户端
-            result = client.invoke(messages) if temperature is None else client.bind(
-                temperature=temperature
-            ).invoke(messages)
+            if temperature is not None:
+                client = client.bind(temperature=temperature)
+            result = self._invoke(client, messages, timeout_s)
             text = (result.content or "").strip()
         except Exception as exc:
             logger.warning("llm call failed: %s", type(exc).__name__)
@@ -139,6 +148,26 @@ class DeepSeekLLM(LLMPort, ToolCallingPort):
         if not text:
             raise LLMUnavailableError("deepseek returned empty content")
         return text
+
+    @staticmethod
+    def _invoke(client: Any, messages: list[Any], timeout_s: float | None) -> Any:
+        """按需带上单次调用超时。
+
+        Args:
+            client: 已绑定参数的 LangChain 可调用对象。
+            messages: 待发送的消息列表。
+            timeout_s: 超时秒数；None 表示用客户端默认值。
+
+        Returns:
+            模型返回的消息对象。
+        """
+        if timeout_s is None:
+            return client.invoke(messages)
+        try:
+            return client.invoke(messages, timeout=timeout_s)
+        except TypeError:
+            # 个别 LangChain 版本不接受 invoke 级 timeout，退回客户端默认超时
+            return client.invoke(messages)
 
     def complete_with_tools(
         self,

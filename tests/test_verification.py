@@ -1,4 +1,4 @@
-"""执行前验证（V3 结构白名单 / V5 参数化 / V6 返回列）。"""
+"""执行前验证（V3 结构白名单 / V5 参数化 / V6 返回列 / V7 边方向 / V8 属性归属）。"""
 
 from __future__ import annotations
 
@@ -64,3 +64,65 @@ def test_unknown_schema_skips_structure_check():
 
 def test_display_column_can_be_disabled():
     verify_schema("MATCH (d:Disease) RETURN count(d) AS total", SCHEMA, require_display_column=False)
+
+
+# --- V7 边方向 / V8 属性归属 ---
+
+RICH = GraphSchema(
+    labels=frozenset({"Disease", "Symptom", "Drug", "Producer"}),
+    relations=frozenset({"has_symptom", "drugs_of"}),
+    edges=frozenset(
+        {("Disease", "has_symptom", "Symptom"), ("Drug", "drugs_of", "Producer")}
+    ),
+    node_properties={
+        "Disease": frozenset({"name", "desc"}),
+        "Symptom": frozenset({"name"}),
+    },
+)
+
+
+def test_declared_edge_passes():
+    verify_schema(
+        "MATCH (d:Disease {name: $name})-[:has_symptom]->(x:Symptom) RETURN x.name AS name",
+        RICH,
+    )
+
+
+def test_reversed_edge_is_rejected():
+    # 症状指向疾病：语法、标签、关系名全对，Neo4j 只会返回空集
+    with pytest.raises(InvalidQueryError) as exc:
+        verify_schema(
+            "MATCH (s:Symptom)-[:has_symptom]->(d:Disease {name: $name}) RETURN d.name AS name",
+            RICH,
+        )
+    assert "edge not allowed" in str(exc.value)
+
+
+def test_reversed_arrow_form_is_understood():
+    # (s)<-[:has_symptom]-(d) 与 (d)-[:has_symptom]->(s) 等价，不能误杀
+    verify_schema(
+        "MATCH (s:Symptom)<-[:has_symptom]-(d:Disease {name: $name}) RETURN s.name AS name",
+        RICH,
+    )
+
+
+def test_edge_with_bare_alias_is_not_checked():
+    # 一端没写标签就判不了方向：放行（宁可漏检，不可误杀）
+    verify_schema(
+        "MATCH (d:Disease {name: $name})-[:has_symptom]->(x) RETURN x.name AS name",
+        RICH,
+    )
+
+
+def test_declared_property_passes():
+    verify_schema("MATCH (d:Disease {name: $name}) RETURN d.desc AS name", RICH)
+
+
+def test_unknown_property_is_rejected():
+    with pytest.raises(InvalidQueryError) as exc:
+        verify_schema("MATCH (d:Disease {name: $name}) RETURN d.主治 AS name", RICH)
+    assert "property not allowed" in str(exc.value)
+
+
+def test_property_on_unlabelled_alias_is_not_checked():
+    verify_schema("MATCH (d:Disease {name: $name}) RETURN d.主治 AS name", SCHEMA)

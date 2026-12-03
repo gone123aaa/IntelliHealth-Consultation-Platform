@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, Sequence
 
 from contexts.medical_qa.domain.errors import (
@@ -37,7 +37,7 @@ from contexts.medical_qa.domain.errors import (
     LLMUnavailableError,
 )
 from contexts.medical_qa.domain.graph.cypher import build_query
-from contexts.medical_qa.domain.graph.formatter import format_answer
+from contexts.medical_qa.domain.graph.formatter import format_answer, relation_sentence
 from contexts.medical_qa.domain.graph.gate import (
     REASON_RESULT_NOT_ANCHORED,
     GateDecision,
@@ -47,7 +47,7 @@ from contexts.medical_qa.domain.graph.gate import (
 )
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
 from contexts.medical_qa.domain.graph.verification import verify_schema
-from contexts.medical_qa.domain.intent.classifier import IntentClassifier
+from contexts.medical_qa.domain.intent.classifier import Classification, IntentClassifier
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import (
     AnswerStatus,
@@ -212,14 +212,18 @@ class GraphRecall:
 
     # --- 入口一：整题召回（graph 模式、hybrid 的图谱段） ---
     def recall(self, ctx: ExecContext, *, allow_nl2cypher: bool = True) -> RecallResult:
-        """把一个问题召回成图谱事实：模板优先，模板答不了才判资格、走生成。
+        """把一个问题召回成图谱事实：先生成，生成不出来再退回模板。
+
+        顺序在 2026-12 反转：模板只管「确定性的固定问法」，覆盖窄且句式死；
+        生成能应付组合问法。代价是每条问题多一次模型调用，因此门槛前移到生成之前，
+        被拦的问题直接走模板，不再白等一次调用。
 
         Args:
             ctx: 执行上下文。
             allow_nl2cypher: 该调用方是否允许生成式兜底（graph / hybrid 各有一份开关）。
 
         Returns:
-            召回结果；失败时 `failed=True`，模板与生成都没命中时 `insufficient`。
+            召回结果；失败时 `failed=True`，两条路都没命中时 `insufficient`。
 
         Raises:
             RuntimeError: 未注入 linker / classifier 却调用整题召回。
@@ -240,6 +244,138 @@ class GraphRecall:
             return self._failed(timings, "实体链接不可用")
         timings["link"] = _ms(started)
 
+        # ① 生成优先：门槛放行才生成；被拦、生成失败、结果为空都不终止，继续往下兜底
+        decision = decide(classification.intent, question.entities)
+        generated: RecallResult | None = None
+        allowed = self._generation_allowed(decision)
+        if allow_nl2cypher and self.can_plan and allowed:
+            generated = self._nl2cypher_segment(
+                ctx, question, timings, notes, classification.intent.value, decision
+            )
+            if generated.status is AnswerStatus.OK:
+                return generated
+        elif not allowed:
+            notes.append("生成查询被门槛拦下，改用模板")
+
+        # ② 模板兜底：规则多跳，一跳都没数据时返回 None
+        try:
+            template = self._template_recall(question, classification, timings, notes)
+        except GraphUnavailableError as exc:
+            logger.warning("graph mode query failed: %s", exc.detail)
+            return self._failed(timings, "知识图谱查询失败")
+        if template is not None:
+            # 被拦的问题也给了回答，但拦截原因要留在 gate 里，
+            # 否则灰度统计会把「拦住但模板答了」记成「没拦」
+            if decision.allowed:
+                return template
+            return replace(template, gate=self._gate_value(decision))
+
+        # ③ 两条路都没结果：优先回报生成段的具体结论（锚定失败 / 构造失败），
+        #    那比一句笼统的「没找到」更能说明问题；生成只是「查空」时才用统一文案
+        if not decision.allowed and self._gate_mode == 2:
+            return RecallResult(
+                text=GATE_BLOCKED_TEXT,
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.INSUFFICIENT,
+                intent=classification.intent.value,
+                path="none",
+                gate=decision.reason,
+            )
+        if generated is not None and generated.text and not generated.empty:
+            return replace(generated, timings=timings, notes=tuple(notes))
+        return RecallResult(
+            text=INSUFFICIENT_TEXT,
+            timings=timings,
+            notes=tuple(notes),
+            status=AnswerStatus.INSUFFICIENT,
+            intent=classification.intent.value,
+            gate=self._gate_value(decision),
+            cypher=generated.cypher if generated is not None else None,
+        )
+
+    def _generation_allowed(self, decision: GateDecision) -> bool:
+        """判断这一题是否允许生成式查询。
+
+        门槛开（2）时被拦就不生成；影子（1）与关（0）都照生成，结论只写进 meta。
+
+        Args:
+            decision: 资格判定结果。
+
+        Returns:
+            True 表示可以调用生成。
+        """
+        if self._gate_mode == 2 and not decision.allowed:
+            logger.info("graph gate blocked before generation: %s", decision.reason)
+            return False
+        return True
+
+    def _phrased_text(
+        self, intent_value: str, name: str | None, names: Sequence[str], cypher: str
+    ) -> str:
+        """按主意图的句式组句；生成查询与意图不符时退回通用句式。
+
+        生成路径以前只会说「根据知识图谱：A、B、C。」，把「高血压的常见症状包括」
+        这类意图化措辞丢了。这里复用模板的句式，但只在生成的 Cypher 里确实出现
+        该意图的关系类型时才用——条件一改，句式就可能说错话，宁可退回通用句。
+
+        Args:
+            intent_value: 主意图值。
+            name: 查询主体实体名，可能为空。
+            names: 结果名称列表。
+            cypher: 实际执行的生成式查询。
+
+        Returns:
+            一句中文结论。
+        """
+        joined = "、".join(names)
+        try:
+            intent = Intent(intent_value)
+        except ValueError:
+            return f"根据知识图谱：{joined}。"
+        spec = SPECS.get(intent)
+        if name and spec is not None and any(rel in cypher for rel in spec.relations):
+            sentence = relation_sentence(spec.intent, name, joined)
+            if sentence:
+                return sentence
+        return f"根据知识图谱：{joined}。"
+
+    def _gate_value(self, decision: GateDecision) -> str | None:
+        """把判定结果写成 meta 里的 gate 字段。
+
+        Args:
+            decision: 资格判定结果。
+
+        Returns:
+            放行原因、拦截原因，或影子模式下的 `shadow:原因`；关掉门槛时为 None。
+        """
+        if decision.allowed:
+            return decision.reason
+        if self._gate_mode == 1:
+            return f"shadow:{decision.reason}"
+        return decision.reason if self._gate_mode == 2 else None
+
+    def _template_recall(
+        self,
+        question: Question,
+        classification: Classification,
+        timings: dict[str, int],
+        notes: list[str],
+    ) -> RecallResult | None:
+        """按规则多跳查模板，作为生成失败后的兜底。
+
+        Args:
+            question: 已链接实体的问句。
+            classification: 意图分类结果。
+            timings: 阶段耗时（原地累加）。
+            notes: 说明信息（原地追加）。
+
+        Returns:
+            召回结果；所有跳都为空时返回 None，由调用方收尾。
+
+        Raises:
+            GraphUnavailableError: 图谱不可用，由调用方转成失败结果。
+        """
         hops = plan_hops(
             classification.intent,
             classification.alternates,
@@ -251,11 +387,7 @@ class GraphRecall:
         drug_names: list[str] = []
         started = time.perf_counter()
         for hop in hops:
-            try:
-                result = self._graph.execute(build_query(hop.intent, hop.entity, limit=self._limit))
-            except GraphUnavailableError as exc:
-                logger.warning("graph mode query failed: %s", exc.detail)
-                return self._failed(timings, "知识图谱查询失败")
+            result = self._graph.execute(build_query(hop.intent, hop.entity, limit=self._limit))
             if result.empty:
                 continue
             facts.append((hop, result))
@@ -275,35 +407,12 @@ class GraphRecall:
                     break
                 if not result.empty:
                     facts.append((hop, result))
-        timings["graph"] = _ms(started)
+        # 生成段可能已经写过 graph，这里累加而不是覆盖
+        timings["graph"] = timings.get("graph", 0) + _ms(started)
 
-        if facts:
-            return self._template_segment(facts, timings, notes, classification.intent.value)
-
-        # 模板没答上来：先判资格，再决定要不要交给 NL2Cypher（docs/08 §5.3）
-        if not (allow_nl2cypher and self.can_plan):
-            return RecallResult(
-                text=INSUFFICIENT_TEXT,
-                timings=timings,
-                notes=tuple(notes),
-                status=AnswerStatus.INSUFFICIENT,
-                intent=classification.intent.value,
-            )
-        decision = decide(classification.intent, question.entities)
-        if self._gate_mode == 2 and not decision.allowed:
-            logger.info("graph gate blocked: %s", decision.reason)
-            return RecallResult(
-                text=GATE_BLOCKED_TEXT,
-                timings=timings,
-                notes=tuple(notes),
-                status=AnswerStatus.INSUFFICIENT,
-                intent=classification.intent.value,
-                path="none",
-                gate=decision.reason,
-            )
-        return self._nl2cypher_segment(
-            ctx, question, timings, notes, classification.intent.value, decision
-        )
+        if not facts:
+            return None
+        return self._template_segment(facts, timings, notes, classification.intent.value)
 
     # --- 入口二：单发模板查询（agent 的 graph_template 工具） ---
     def template(
@@ -542,7 +651,7 @@ class GraphRecall:
                         gate_value = f"shadow:{REASON_RESULT_NOT_ANCHORED}"
             notes.append("该问题由自动生成的图谱查询回答")
             return RecallResult(
-                text=f"根据知识图谱：{'、'.join(names)}。",
+                text=self._phrased_text(intent_value, name, names, cypher),
                 evidence=(
                     Evidence(
                         kind=EvidenceKind.GRAPH,

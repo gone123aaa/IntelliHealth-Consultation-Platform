@@ -104,7 +104,14 @@ class FakeLLM:
         self.raises = raises
         self.prompts: list[tuple[str, str]] = []
 
-    def complete(self, system: str, user: str, *, temperature: float | None = None) -> str:
+    def complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        temperature: float | None = None,
+        timeout_s: float | None = None,
+    ) -> str:
         self.prompts.append((system, user))
         if self.raises:
             raise self.raises

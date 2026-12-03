@@ -22,6 +22,19 @@ def test_declared_shape_matches_graph():
     assert "drugs_of" in MEDICAL_GRAPH_SCHEMA.relations
 
 
+def test_property_map_strips_list_marker():
+    # V8 要按标签判断属性归属，列表标注「(列表)」不能带进比较
+    mapping = MEDICAL_GRAPH_SCHEMA.property_map
+    assert "cure_department" in mapping["Disease"]
+    assert "cure_department(列表)" not in mapping["Disease"]
+    assert set(mapping) == set(MEDICAL_GRAPH_SCHEMA.labels)
+
+
+def test_edges_are_declared():
+    assert ("Disease", "has_symptom", "Symptom") in MEDICAL_GRAPH_SCHEMA.relation_edges
+    assert ("Drug", "drugs_of", "Producer") in MEDICAL_GRAPH_SCHEMA.relation_edges
+
+
 def test_prompt_contains_all_nodes_and_edges():
     prompt = MEDICAL_GRAPH_SCHEMA.prompt()
     for label in MEDICAL_GRAPH_SCHEMA.labels:

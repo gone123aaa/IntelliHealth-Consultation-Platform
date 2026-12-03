@@ -234,7 +234,7 @@ def test_gate_shadow_still_answers_but_records_would_block():
 
 def test_gate_on_rejects_unanchored_result():
     planner = FakePlanner([GOOD_QUERY])
-    graph = RoutingGraph([EMPTY, HIT], probe=PROBE_MISS)
+    graph = RoutingGraph([HIT], probe=PROBE_MISS)
     answer = make_executor(graph, planner, gate_mode=2).run(ctx())
     assert answer.status is AnswerStatus.INSUFFICIENT
     assert answer.text == ANCHOR_FAILED_TEXT
@@ -243,7 +243,7 @@ def test_gate_on_rejects_unanchored_result():
 
 def test_gate_shadow_keeps_unanchored_result_but_flags_it():
     planner = FakePlanner([GOOD_QUERY])
-    graph = RoutingGraph([EMPTY, HIT], probe=PROBE_MISS)
+    graph = RoutingGraph([HIT], probe=PROBE_MISS)
     answer = make_executor(graph, planner, gate_mode=1).run(ctx())
     assert answer.status is AnswerStatus.OK
     assert answer.gate == f"shadow:{REASON_RESULT_NOT_ANCHORED}"
@@ -251,6 +251,6 @@ def test_gate_shadow_keeps_unanchored_result_but_flags_it():
 
 def test_anchor_probe_cost_is_recorded():
     planner = FakePlanner([GOOD_QUERY])
-    answer = make_executor(RoutingGraph([EMPTY, HIT]), planner, gate_mode=2).run(ctx())
+    answer = make_executor(RoutingGraph([HIT]), planner, gate_mode=2).run(ctx())
     assert answer.status is AnswerStatus.OK
     assert "verify" in answer.timings

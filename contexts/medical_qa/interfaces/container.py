@@ -129,7 +129,11 @@ def build_container(settings: Settings | None = None) -> Container:
     )
     # 三处调用方共用一套召回：graph 模式、hybrid 的图谱段、agent 的两个图谱工具。
     # 生成器与召回各只建一个实例（改造前 NL2Cypher 建了三个，校验/取名逻辑两份）。
-    planner = NL2Cypher(llm, limit=settings.graph_topk) if settings.llm_configured else None
+    planner = (
+        NL2Cypher(llm, limit=settings.graph_topk, timeout_s=settings.nl2cypher_timeout_s)
+        if settings.llm_configured
+        else None
+    )
     recall = GraphRecall(
         graph,
         linker=linker,

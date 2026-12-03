@@ -244,13 +244,21 @@ class LexicalPort(Protocol):
 class LLMPort(Protocol):
     """大模型文本生成。失败必须抛 LLMUnavailable 而不是返回空串。"""
 
-    def complete(self, system: str, user: str, *, temperature: float | None = None) -> str:
+    def complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        temperature: float | None = None,
+        timeout_s: float | None = None,
+    ) -> str:
         """执行一次单轮补全。
 
         Args:
             system: 系统提示词。
             user: 用户提示词。
             temperature: 可选采样温度，None 表示使用客户端默认值。
+            timeout_s: 本次调用的超时秒数，None 表示使用客户端默认超时。
 
         Returns:
             非空的模型输出文本（已去除首尾空白）。

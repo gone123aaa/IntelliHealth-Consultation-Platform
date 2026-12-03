@@ -1,8 +1,8 @@
-"""P2：graph 模式（模板 + NL2Cypher + 执行前验证）。
+"""P2：graph 模式（生成优先 + 模板兜底 + 执行前验证）。
 
 验收点：
-- 模板命中时不付 LLM 代价；模板空/无模板才走 NL2Cypher。
-- 验证或预演失败重试一次（带报错原文），两次失败落 insufficient。
+- 生成命中时不再查模板；生成空/失败才回落到模板。
+- 验证或预演失败重试一次（带报错原文），两次失败后回落模板，仍无数据才 insufficient。
 - 图谱故障只报错，**绝不改走文献**。
 - 证据只有 graph，耗时按阶段记录。
 """
@@ -26,7 +26,6 @@ from contexts.medical_qa.domain.model import (
     GraphQuery,
     GraphResult,
     GraphSchema,
-    Route,
 )
 from contexts.medical_qa.domain.strategy.mode import Mode
 
@@ -138,17 +137,40 @@ def ctx(text: str = "高血压有什么症状") -> ExecContext:
     return ExecContext(text=text, mode=Mode.GRAPH)
 
 
-# --- 模板路径 ---
+# --- 生成优先 ---
 
 
-def test_template_hit_does_not_pay_llm_cost():
+def test_generation_runs_before_template():
     planner = FakePlanner([GOOD_QUERY])
-    executor = make_executor(ScriptedGraph([HIT]), planner=planner)
-    answer = executor.run(ctx())
+    graph = ScriptedGraph([HIT])
+    answer = make_executor(graph, planner=planner).run(ctx())
     assert answer.status is AnswerStatus.OK
-    assert answer.route is Route.GRAPH
-    assert planner.calls == []
-    assert "头痛" in answer.text
+    assert len(planner.calls) == 1
+    # 生成成功就不查模板：除锚定探测外只发了一条查询
+    assert sum(1 for q in graph.queries if q.intent != "ANCHOR_PROBE") == 1
+    assert answer.graph_path == "nl2cypher"
+
+
+def test_generation_hit_records_graph_timing():
+    answer = make_executor(ScriptedGraph([HIT]), planner=FakePlanner([GOOD_QUERY])).run(ctx())
+    assert "link" in answer.timings
+    assert "graph" in answer.timings
+
+
+def test_generated_answer_uses_intent_phrasing():
+    # 生成的 Cypher 里确实有 has_symptom，就用「高血压的常见症状包括」这句
+    answer = make_executor(ScriptedGraph([HIT]), planner=FakePlanner([GOOD_QUERY])).run(ctx())
+    assert answer.text.startswith("高血压的常见症状包括：")
+
+
+def test_generated_answer_falls_back_when_query_shape_differs():
+    # 生成的是「推荐用药」，与 DISEASE_SYMPTOM 不符：退回通用句，不能说成症状
+    other = GraphQuery(
+        cypher="MATCH (d:Disease {name: $name})-[:recommand_drug]->(x:Drug) RETURN x.name AS name",
+        params={"name": "高血压", "limit": 20},
+    )
+    answer = make_executor(ScriptedGraph([HIT]), planner=FakePlanner([other])).run(ctx())
+    assert answer.text.startswith("根据知识图谱：")
 
 
 def test_template_hit_records_graph_timing():
@@ -163,20 +185,21 @@ def test_evidence_is_graph_only():
     assert {item.kind.value for item in answer.evidence} == {"graph"}
 
 
-# --- NL2Cypher 兜底 ---
+# --- 模板兜底 ---
 
 
-def test_template_empty_falls_back_to_nl2cypher():
+def test_generation_empty_falls_back_to_template():
     planner = FakePlanner([GOOD_QUERY])
     graph = ScriptedGraph([EMPTY, HIT])
     answer = make_executor(graph, planner=planner).run(ctx())
     assert answer.status is AnswerStatus.OK
     assert len(planner.calls) == 1
-    assert any("自动生成" in note for note in answer.notes)
+    assert len(graph.queries) == 2
+    assert answer.graph_path == "template"
     assert "头痛" in answer.text
 
 
-def test_no_template_intent_goes_straight_to_nl2cypher():
+def test_open_question_goes_to_generation():
     planner = FakePlanner([GOOD_QUERY])
     classification = Classification(Intent.OPEN_QUESTION, 0.5)
     answer = make_executor(
@@ -198,10 +221,11 @@ def test_retry_passes_previous_error_as_hint():
     assert second_hint and "导致" in second_hint
 
 
-def test_two_failures_land_on_insufficient():
+def test_generation_failures_fall_back_then_insufficient():
     planner = FakePlanner([InvalidQueryError("bad"), InvalidQueryError("bad again")])
     answer = make_executor(ScriptedGraph([EMPTY, EMPTY]), planner=planner, max_retry=1).run(ctx())
     assert answer.status is AnswerStatus.INSUFFICIENT
+    # 模板也没数据时，优先回报生成段的结论：问题出在查询构造，而不是「图谱里没有」
     assert answer.text == NL2CYPHER_FAILED_TEXT
 
 

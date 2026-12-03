@@ -427,12 +427,17 @@ class GraphSchema:
         labels: 节点标签集合。
         relations: 关系类型集合。
         properties: 属性名集合，可为空（表示不校验属性）。
+        edges: (主体标签, 关系, 客体标签) 三元组，可为空（表示不校验方向）。
+            `EXPLAIN` 对写反方向的边不报错、只返回空集，必须靠这份声明拦。
+        node_properties: 标签 → 该标签允许的属性；可为空（表示不校验属性归属）。
         loaded_at: 加载时刻（monotonic 秒），用于判断缓存是否过期。
     """
 
     labels: frozenset[str] = frozenset()
     relations: frozenset[str] = frozenset()
     properties: frozenset[str] = frozenset()
+    edges: frozenset[tuple[str, str, str]] = frozenset()
+    node_properties: Mapping[str, frozenset[str]] = field(default_factory=dict)
     loaded_at: float = 0.0
 
     def covers(self, labels: Iterable[str] = (), relations: Iterable[str] = ()) -> bool:

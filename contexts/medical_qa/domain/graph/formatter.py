@@ -6,8 +6,8 @@
 
 主要定义：
 - 常量：MAX_ITEMS / MAX_PROPERTY_CHARS。
-- 函数：format_answer（对外入口）、_clean / _clip / _join / _empty /
-  _property_text / _relation_text。
+- 函数：format_answer（对外入口）、relation_sentence（生成路径按意图组句）、
+  _clean / _clip / _join / _empty / _property_text / _relation_text。
 
 原则（需求 10.3/14.5）：不虚构、不复述查询语句、控制篇幅。
 """
@@ -153,6 +153,23 @@ def format_answer(
         route=Route.GRAPH,
         evidence=evidence,
     )
+
+
+def relation_sentence(intent: Intent, name: str, items: str) -> str | None:
+    """按意图给出一句关系型结论（生成路径复用同一条句式）。
+
+    Args:
+        intent: 主意图。
+        name: 查询主体实体名。
+        items: 已用「、」拼接好的结果列表。
+
+    Returns:
+        中文句子；意图不存在或不是关系型时返回 None，由调用方退回通用句式。
+    """
+    spec = SPECS.get(intent)
+    if spec is None or spec.kind != "relation":
+        return None
+    return _relation_text(intent, name, items)
 
 
 def _property_text(intent: Intent, name: str, value: str) -> str:

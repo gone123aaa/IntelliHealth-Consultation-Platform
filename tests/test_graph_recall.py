@@ -130,7 +130,7 @@ PROBE_HIT = GraphResult(rows=({"hit": 1},), columns=("hit",))
 def test_generated_cypher_is_echoed_and_clipped():
     long_cypher = "MATCH (d:Disease) " + "WHERE d.name = $name " * 40 + "RETURN d.name AS name"
     recall = make_recall(
-        ScriptedGraph([EMPTY, HIT, PROBE_HIT]),
+        ScriptedGraph([HIT, PROBE_HIT]),
         StubPlanner(GraphQuery(cypher=long_cypher, params={})),
         gate_mode=2,
     )

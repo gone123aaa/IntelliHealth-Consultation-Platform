@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     graph_recall_gate: int = 1            # 图谱资格门槛：0 关 / 1 影子（只记录不拦）/ 2 开
     graph_schema_ttl_s: int = 300         # 图谱结构白名单缓存秒数
     nl2cypher_max_retry: int = 1          # 生成失败后的重试次数（不得超过 1）
+    # 单次生成调用的超时：生成现在排在模板前面，60s 的默认预算会把整条链路拖死。
+    # 实测生成 p50 2.2s、p90 10.9s，8s 覆盖大多数，超时即降级到模板。
+    nl2cypher_timeout_s: float = 8.0
     hybrid_nl2cypher: bool = True         # hybrid 的图谱段是否也用 NL2Cypher
     hybrid_doc_top_k: int = 6             # hybrid 文献段条数
     auto_strategy: str = "v0"             # auto 的路由表版本：v0 现状 / v1 新表

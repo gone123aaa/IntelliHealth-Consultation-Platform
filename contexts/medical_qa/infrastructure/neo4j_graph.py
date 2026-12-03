@@ -14,15 +14,20 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Mapping
+from typing import Any, Mapping
 
 from contexts.medical_qa.domain.errors import GraphUnavailableError, InvalidQueryError
+from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA
 from contexts.medical_qa.domain.graph.validator import prepare
 from contexts.medical_qa.domain.model import EntityLabel, GraphQuery, GraphResult, GraphSchema
 from contexts.medical_qa.domain.ports import EntityCatalogPort, GraphInspectorPort, GraphPort
 from contexts.medical_qa.infrastructure.config import Settings
 
 logger = logging.getLogger(__name__)
+
+# 只读查询里出现这两种算子，说明语句写漏了标签或写出了笛卡尔积：
+# 它们会把整个标签扫一遍再返回空集，语法和结构校验都拦不住
+FORBIDDEN_PLAN_OPERATORS = frozenset({"CartesianProduct", "AllNodesScan"})
 
 
 class Neo4jGraph(GraphPort, GraphInspectorPort):
@@ -176,6 +181,13 @@ class Neo4jGraph(GraphPort, GraphInspectorPort):
             properties=frozenset(
                 self._introspect("CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS name")
             ),
+            # 边与属性归属取自「喂给模型的那份声明」：告诉模型什么，就只接受什么，
+            # 两者不会分叉（live 库里的标签/关系/属性名仍以自省为准）
+            edges=frozenset(MEDICAL_GRAPH_SCHEMA.relation_edges),
+            node_properties={
+                label: frozenset(names)
+                for label, names in MEDICAL_GRAPH_SCHEMA.property_map.items()
+            },
             loaded_at=time.monotonic(),
         )
         with self._schema_lock:
@@ -217,13 +229,16 @@ class Neo4jGraph(GraphPort, GraphInspectorPort):
         return tuple(str(row["name"]) for row in rows if row.get("name"))
 
     def explain(self, query: GraphQuery) -> None:
-        """让服务端解析语句但不执行（`EXPLAIN`）。
+        """让服务端解析语句但不执行（`EXPLAIN`），并检查执行计划。
+
+        只验语法不够：写漏标签的 `MATCH (d)-[:has_symptom]->(s) WHERE s.name = $name`
+        语法、白名单、返回列全都过得去，但要先把 Disease 全扫一遍。
 
         Args:
             query: 待预演的查询计划。
 
         Raises:
-            InvalidQueryError: 语法或结构被服务端拒绝。
+            InvalidQueryError: 语法或结构被服务端拒绝，或计划里出现禁用算子。
             GraphUnavailableError: 连接失败、鉴权失败或超时。
         """
         cypher = prepare(
@@ -239,11 +254,38 @@ class Neo4jGraph(GraphPort, GraphInspectorPort):
                 database=self._settings.neo4j_database,
                 default_access_mode=READ_ACCESS,
             ) as session:
-                session.run(f"EXPLAIN {cypher}", dict(query.params), timeout=query.timeout_s).consume()
+                summary = session.run(
+                    f"EXPLAIN {cypher}", dict(query.params), timeout=query.timeout_s
+                ).consume()
         except Exception as exc:
             if _looks_unreachable(exc):
                 raise GraphUnavailableError("graph explain failed", cause=exc) from exc
             raise InvalidQueryError("cypher rejected by server", cause=exc) from exc
+
+        banned = sorted(plan_operators(summary.plan) & FORBIDDEN_PLAN_OPERATORS)
+        if banned:
+            raise InvalidQueryError(f"plan rejected: {', '.join(banned)}")
+
+
+def plan_operators(plan: Mapping[str, Any] | None) -> set[str]:
+    """递归收集执行计划里的算子类型。
+
+    服务端返回的算子名带数据库后缀（`AllNodesScan@test`），这里统一剥掉，
+    否则白名单永远匹配不上、检查形同虚设。
+
+    Args:
+        plan: `ResultSummary.plan` 的根节点，可能为 None。
+
+    Returns:
+        不带数据库后缀的算子类型集合；没有计划时为空集合。
+    """
+    if not plan:
+        return set()
+    operator = str(plan.get("operatorType", "")).split("@", 1)[0]
+    seen = {operator} if operator else set()
+    for child in plan.get("children") or ():
+        seen |= plan_operators(child)
+    return seen
 
 
 def _looks_unreachable(exc: BaseException) -> bool:
