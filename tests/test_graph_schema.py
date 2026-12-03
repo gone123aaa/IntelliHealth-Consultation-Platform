@@ -1,0 +1,54 @@
+"""P1：图谱结构声明（schema 单一真源 + 漂移告警）。
+
+验收点（docs/08 §5.1）：
+- 提示词由声明生成，7 个标签 / 10 类关系全部出现，且带只读与参数化约束。
+- 运行时结构与声明不一致时只报漂移，不抛异常。
+"""
+
+from __future__ import annotations
+
+from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, GraphSchemaSpec
+from contexts.medical_qa.domain.model import GraphSchema
+
+
+def test_declared_shape_matches_graph():
+    assert len(MEDICAL_GRAPH_SCHEMA.labels) == 7
+    assert len(MEDICAL_GRAPH_SCHEMA.relations) == 10
+    assert MEDICAL_GRAPH_SCHEMA.labels[0] == "Disease"
+    assert "drugs_of" in MEDICAL_GRAPH_SCHEMA.relations
+
+
+def test_prompt_contains_all_nodes_and_edges():
+    prompt = MEDICAL_GRAPH_SCHEMA.prompt()
+    for label in MEDICAL_GRAPH_SCHEMA.labels:
+        assert f"- {label}:" in prompt
+    for subject, relation, obj in MEDICAL_GRAPH_SCHEMA.relation_edges:
+        assert f"({subject})-[:{relation}]->({obj})" in prompt
+    assert "只输出一段 Cypher" in prompt
+    assert "$name" in prompt
+    assert "AS name" in prompt
+
+
+def test_drift_reports_missing_label_and_relation():
+    actual = GraphSchema(
+        labels=frozenset({"Disease", "Symptom", "Drug", "Food", "Check", "Department"}),
+        relations=frozenset({"has_symptom", "do_eat"}),
+    )
+    drift = MEDICAL_GRAPH_SCHEMA.drift(actual)
+    assert "label:Producer" in drift
+    assert "relation:recommand_drug" in drift
+    assert not any(item.startswith("label:Disease") for item in drift)
+
+
+def test_drift_is_silent_when_schema_unknown():
+    # 结构未知时放行：可用性优先，调用方不会因此判定为漂移
+    assert MEDICAL_GRAPH_SCHEMA.drift(GraphSchema()) == ()
+
+
+def test_declaration_is_immutable_and_order_stable():
+    spec = GraphSchemaSpec(
+        node_properties={"Disease": ("name",), "Drug": ("name",)},
+        relation_edges=(("Disease", "recommand_drug", "Drug"),),
+    )
+    assert spec.labels == ("Disease", "Drug")
+    assert spec.relations == ("recommand_drug",)

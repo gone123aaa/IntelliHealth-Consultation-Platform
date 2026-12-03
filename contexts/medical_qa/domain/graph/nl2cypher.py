@@ -15,41 +15,13 @@ from __future__ import annotations
 import re
 
 from contexts.medical_qa.domain.errors import InvalidQueryError, LLMUnavailableError
+from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA
 from contexts.medical_qa.domain.graph.validator import prepare
 from contexts.medical_qa.domain.model import GraphQuery
 from contexts.medical_qa.domain.ports import LLMPort
 
-# 提示词包含完整图谱 schema，并要求只输出 MATCH...RETURN
-SCHEMA_PROMPT = """你是 Neo4j Cypher 专家。数据库是医疗健康知识图谱，只读。
-
-节点标签与属性：
-- Disease: name, desc, cause, prevent, cure_lasttime, cure_way(列表), cure_prob, easy_get, cure_department(列表)
-- Symptom: name
-- Drug: name
-- Food: name
-- Check: name
-- Department: name
-- Producer: name
-
-关系（箭头方向固定）：
-- (Disease)-[:has_symptom]->(Symptom)
-- (Disease)-[:acompany_with]->(Disease)
-- (Disease)-[:do_eat]->(Food)
-- (Disease)-[:no_eat]->(Food)
-- (Disease)-[:recommand_eat]->(Food)
-- (Disease)-[:recommand_drug]->(Drug)
-- (Disease)-[:command_drug]->(Drug)
-- (Disease)-[:need_check]->(Check)
-- (Disease)-[:belongs_to]->(Department)
-- (Drug)-[:drugs_of]->(Producer)
-
-规则：
-1. 只允许 MATCH / OPTIONAL MATCH / WHERE / WITH / RETURN / ORDER BY / LIMIT，禁止任何写操作。
-2. 用户提到的实体名用参数 $name 传入，不要拼字符串。
-3. 必须包含 LIMIT，最多 20。
-4. RETURN 里返回的名称统一写成 `AS name`，便于程序读取。
-5. 只输出一段 Cypher，不要解释，不要 Markdown。
-"""
+# 提示词由结构声明生成：schema 只有一份真相（docs/08 §13.6）
+SCHEMA_PROMPT = MEDICAL_GRAPH_SCHEMA.prompt()
 
 _CODE_BLOCK = re.compile(r"```(?:cypher)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _CYPHER_START = re.compile(r"\b(MATCH|OPTIONAL\s+MATCH|WITH|RETURN|UNWIND)\b", re.IGNORECASE)

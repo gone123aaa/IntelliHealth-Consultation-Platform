@@ -39,6 +39,7 @@ from contexts.medical_qa.domain.graph.gate import (
     build_anchor_probe,
     decide,
 )
+from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA
 from contexts.medical_qa.domain.graph.summarize import summarize_or_truncate
 from contexts.medical_qa.domain.graph.verification import verify_schema
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
@@ -70,6 +71,9 @@ ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
 _DRUG_INTENTS = (Intent.DISEASE_DRUG, Intent.DRUG_DISEASE)
+
+# 结构漂移只在首次发现时记一条日志，避免每次问答都刷屏
+_DRIFT_SEEN: set[str] = set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,7 +518,7 @@ class GraphExecutor:
         return True
 
     def _schema(self, notes: list[str]) -> GraphSchema:
-        """读取结构白名单；失败时返回空 schema 并记一条说明。
+        """读取结构白名单，并与静态声明比对漂移。
 
         Args:
             notes: 用于追加降级说明的列表。
@@ -525,10 +529,16 @@ class GraphExecutor:
         if self._inspector is None:
             return GraphSchema()
         try:
-            return self._inspector.schema()
+            actual = self._inspector.schema()
         except GraphUnavailableError:
             notes.append("图谱结构信息不可用，已跳过结构校验")
             return GraphSchema()
+        # 声明是提示词与白名单的真相，运行时只用来发现「库变了」
+        for missing in MEDICAL_GRAPH_SCHEMA.drift(actual):
+            if missing not in _DRIFT_SEEN:
+                _DRIFT_SEEN.add(missing)
+                logger.warning("graph schema drift: missing %s", missing)
+        return actual
 
     def _failed(self, timings: dict[str, int], note: str) -> GraphSegment:
         """构造一段"图谱不可用"的结果。
