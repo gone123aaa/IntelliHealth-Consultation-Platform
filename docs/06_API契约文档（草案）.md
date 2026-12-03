@@ -375,7 +375,7 @@ v1 增加（可选，向后兼容）：
 | `meta.elapsed_ms` | int | **服务端**处理耗时，从用例入口起算；不含网络与 FastAPI 反序列化 |
 | `meta.degraded` | bool | 是否发生降级或生成组件不可用 |
 | `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `none`；非图谱模式为 null |
-| `meta.gate` | string \| null | **P0 新增**，图谱资格判定：`intent_anchor` \| `multi_anchor` \| `single_anchor_open` \| `no_anchor` \| `result_not_anchored`；影子期被拦的问题以 `shadow:` 前缀出现 |
+| `meta.gate` | string \| null | **P0 新增**，图谱资格判定：`intent_anchor` \| `no_graph_intent` \| `no_anchor` \| `result_not_anchored`；影子期被拦的问题以 `shadow:` 前缀出现 |
 
 #### 响应时间预算（2026-12-02 实测，20 题 × 4 模式）
 

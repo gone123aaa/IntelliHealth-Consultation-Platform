@@ -1,15 +1,12 @@
-"""P0：图谱资格门槛（R1）、锚定校验（R3）与模板状态修正。
+"""P0：图谱资格门槛（R1）与锚定校验（R3）。
 
-验收点（docs/08 §5.3、§5.4）：
-- R1：有意图锚点或双锚点才放行；单锚点开放问法、无锚点一律拦下。
+验收点（docs/08 §5.3、§13.6）：
+- R1：只放行「图谱意图 + 主体实体」；开放问法、比较问法、无锚点一律拦下。
 - 影子模式（1）：照常生成，只把结论写进 gate，不改变答案。
 - 开启模式（2）：被拦时不调用模型、直接依据不足；结果未锚定同样拒绝。
-- 模板属性为空时状态必须是 insufficient，不能因为「文案非空」算成功。
 """
 
 from __future__ import annotations
-
-import pytest
 
 from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.executor.graph_executor import (
@@ -19,10 +16,9 @@ from contexts.medical_qa.application.executor.graph_executor import (
 )
 from contexts.medical_qa.domain.graph.gate import (
     REASON_INTENT_ANCHOR,
-    REASON_MULTI_ANCHOR,
     REASON_NO_ANCHOR,
+    REASON_NO_GRAPH_INTENT,
     REASON_RESULT_NOT_ANCHORED,
-    REASON_SINGLE_ANCHOR_OPEN,
     build_anchor_probe,
     decide,
 )
@@ -156,16 +152,17 @@ def test_intent_anchor_is_allowed():
     assert decision.anchors == (GAO,)
 
 
-def test_two_anchors_are_allowed():
+def test_two_anchors_without_graph_intent_are_blocked():
+    # 灰度首轮实测：这类比较题会被 NL2Cypher 答成「糖尿病、高血压」，所以多锚点不再放行
     decision = decide(Intent.OPEN_QUESTION, [GAO, TANG])
-    assert decision.allowed is True
-    assert decision.reason == REASON_MULTI_ANCHOR
+    assert decision.allowed is False
+    assert decision.reason == REASON_NO_GRAPH_INTENT
 
 
 def test_single_anchor_open_question_is_blocked():
     decision = decide(Intent.OPEN_QUESTION, [GAO])
     assert decision.allowed is False
-    assert decision.reason == REASON_SINGLE_ANCHOR_OPEN
+    assert decision.reason == REASON_NO_GRAPH_INTENT
 
 
 def test_no_anchor_is_blocked():
@@ -174,10 +171,11 @@ def test_no_anchor_is_blocked():
     assert decision.reason == REASON_NO_ANCHOR
 
 
-def test_graph_intent_without_subject_entity_falls_back_to_anchor_rules():
+def test_graph_intent_without_subject_entity_has_no_anchor():
     # 疾病-症状需要 Disease 主体，只链到药品时不能按意图锚点放行
     decision = decide(Intent.DISEASE_SYMPTOM, [Entity(name="阿莫西林胶囊", label=EntityLabel.DRUG)])
-    assert decision.reason == REASON_SINGLE_ANCHOR_OPEN
+    assert decision.allowed is False
+    assert decision.reason == REASON_NO_GRAPH_INTENT
 
 
 # --- R3 锚定校验查询 ---
@@ -206,7 +204,7 @@ def test_gate_off_keeps_old_behaviour():
     assert not any("count(DISTINCT" in query.cypher for query in graph.queries)
 
 
-def test_gate_on_blocks_single_anchor_open_question():
+def test_gate_on_blocks_open_question():
     planner = FakePlanner([GOOD_QUERY])
     answer = make_executor(
         RoutingGraph([EMPTY]),
@@ -218,7 +216,7 @@ def test_gate_on_blocks_single_anchor_open_question():
     assert answer.status is AnswerStatus.INSUFFICIENT
     assert answer.text == GATE_BLOCKED_TEXT
     assert answer.graph_path == "none"
-    assert answer.gate == REASON_SINGLE_ANCHOR_OPEN
+    assert answer.gate == REASON_NO_GRAPH_INTENT
 
 
 def test_gate_shadow_still_answers_but_records_would_block():
@@ -231,7 +229,7 @@ def test_gate_shadow_still_answers_but_records_would_block():
     ).run(ctx("高血压会遗传吗"))
     assert len(planner.calls) == 1
     assert answer.status is AnswerStatus.OK
-    assert answer.gate == f"shadow:{REASON_SINGLE_ANCHOR_OPEN}"
+    assert answer.gate == f"shadow:{REASON_NO_GRAPH_INTENT}"
 
 
 def test_gate_on_rejects_unanchored_result():

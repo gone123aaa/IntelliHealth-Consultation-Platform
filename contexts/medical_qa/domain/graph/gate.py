@@ -8,12 +8,12 @@
 - 数据类：GateDecision。
 - 函数：decide（资格判定）、build_anchor_probe（锚定校验查询）。
 
-设计取舍（docs/08 §5.3）：
-- 只有一个锚点、且意图是开放问题时一律不生成。这类问题问的是图谱里没有的关系
-  （咖啡、遗传、熬夜），模型仍会生成一条能查出东西的查询——实测 8 道开放题里
-  7 道答非所问，全部出自这一格。
-- 两个及以上锚点放行：复合问法（「高血压合并糖尿病怎么吃」）是模板表达不了的
-  结构，但结果可以逐个锚点校验。
+设计取舍（docs/08 §5.3、§13.6）：
+- 只放行「图谱意图 + 该意图的主体实体」。这是唯一有校验基准的一类：关系由意图
+  确定，模型只是在同一关系族里换写法。
+- 多锚点准入已删除。灰度首轮实测：放行的 2 道复合题（「A 和 B 有什么区别」）
+  全部答成「A、B」罗列，错放率 2/2；而图谱能答的复合问法（「A 合并 B 怎么吃」）
+  早被分类器判成图谱意图，走的正是 intent_anchor。多锚点没有一个只属于它的场景。
 """
 
 from __future__ import annotations
@@ -27,8 +27,7 @@ from contexts.medical_qa.domain.model import Entity, GraphQuery
 
 # 判定原因：写入 meta.gate，便于统计「哪些问题被拦」「为什么被拦」
 REASON_INTENT_ANCHOR = "intent_anchor"
-REASON_MULTI_ANCHOR = "multi_anchor"
-REASON_SINGLE_ANCHOR_OPEN = "single_anchor_open"
+REASON_NO_GRAPH_INTENT = "no_graph_intent"
 REASON_NO_ANCHOR = "no_anchor"
 REASON_RESULT_NOT_ANCHORED = "result_not_anchored"
 
@@ -53,9 +52,8 @@ def decide(intent: Intent, entities: Sequence[Entity]) -> GateDecision:
 
     规则（按顺序）：
     1. 图谱意图 + 该意图的主体实体 → 放行（模板已在同一关系族里查空）。
-    2. 至少两个不同实体 → 放行（复合问法）。
-    3. 只有一个实体 → 拦下（单锚点开放问法）。
-    4. 没有实体 → 拦下（没有校验基准）。
+    2. 没有可映射到图谱关系的意图（开放问法、多实体比较）→ `no_graph_intent`。
+    3. 有意图但缺主体实体，或没有实体 → `no_anchor`。
 
     Args:
         intent: 分类器给出的主意图。
@@ -70,10 +68,8 @@ def decide(intent: Intent, entities: Sequence[Entity]) -> GateDecision:
         if anchors:
             return GateDecision(True, REASON_INTENT_ANCHOR, anchors)
 
-    if len({entity.name for entity in entities}) >= 2:
-        return GateDecision(True, REASON_MULTI_ANCHOR, tuple(entities))
     if entities:
-        return GateDecision(False, REASON_SINGLE_ANCHOR_OPEN, tuple(entities))
+        return GateDecision(False, REASON_NO_GRAPH_INTENT, tuple(entities))
     return GateDecision(False, REASON_NO_ANCHOR, ())
 
 
@@ -81,7 +77,7 @@ def build_anchor_probe(anchor: Entity, names: Sequence[str]) -> GraphQuery:
     """构造锚定校验查询：结果里是否有节点沿一跳连回锚点。
 
     用 `count(DISTINCT x.name)` 而不是 `EXISTS`：返回值可以直接进日志与统计，
-    实测 20 行结果集上 8–30 ms（首次含计划编译约 35 ms）。
+    实测 20 行结果集上 3–6 ms（建索引后）。
 
     Args:
         anchor: 锚点实体（带标签，用于缩小扫描范围）。
