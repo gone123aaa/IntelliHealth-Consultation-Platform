@@ -1,0 +1,659 @@
+"""图谱召回：把问题变成图谱事实的唯一链路。
+
+职责：
+- 实体链接 → 规则意图 → 跳数计划 → 模板查询 → 资格判定 → NL2Cypher 兜底 → 锚定校验。
+- 产出 `RecallResult`（文本、证据、耗时、路径、门槛结论），摘要与最终包装交给执行器。
+
+三个调用方共用这一份实现：
+1. `graph` 模式：`recall()` 取整题事实，再由执行器摘要、包装成 `Answer`。
+2. `hybrid` 的图谱段：同一份 `recall()`，不摘要（融合前要原文）。
+3. `agent` 的图谱工具：`template()` / `natural()` 单发查询，工具参数由模型显式给出。
+
+主要定义：
+- 数据类：RecallResult。
+- 常量：各失败文案。
+- 协议：PlannerLike。
+- 类：GraphRecall。
+
+设计取舍（docs/08 §4、§5）：
+- 召回只管「拿到事实」：拿不到时明确说没拿到（或不可用），**绝不改走文献**——显式模式的
+  语义就是数据源可预期，跨路降级会让「图谱答不上来」变成「看起来答上来了」。
+- 资格门槛与锚定校验只在 `recall()` 上：工具入口的意图与实体由模型直接给出，没有
+  「该不该生成」的判断对象。
+- 重试策略留在调用方：整题召回失败一次再试一次，工具调用失败直接把原因回填给模型。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Protocol, Sequence
+
+from contexts.medical_qa.domain.errors import (
+    DomainError,
+    GraphUnavailableError,
+    InvalidQueryError,
+    LLMUnavailableError,
+)
+from contexts.medical_qa.domain.graph.cypher import build_query
+from contexts.medical_qa.domain.graph.formatter import format_answer
+from contexts.medical_qa.domain.graph.gate import (
+    REASON_RESULT_NOT_ANCHORED,
+    GateDecision,
+    build_anchor_probe,
+    decide,
+)
+from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
+from contexts.medical_qa.domain.graph.verification import verify_schema
+from contexts.medical_qa.domain.intent.classifier import IntentClassifier
+from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
+from contexts.medical_qa.domain.model import (
+    AnswerStatus,
+    Entity,
+    Evidence,
+    EvidenceKind,
+    GraphQuery,
+    GraphResult,
+    GraphSchema,
+    Question,
+)
+from contexts.medical_qa.domain.ports import GraphInspectorPort, GraphPort
+from contexts.medical_qa.domain.strategy.plan import HopSpec, plan_hops, producer_hops
+
+if TYPE_CHECKING:  # 只在类型检查时引入，避免 application.executor 包与召回模块循环导入
+    from contexts.medical_qa.application.executor.base import ExecContext, LinkerLike
+
+logger = logging.getLogger(__name__)
+
+INSUFFICIENT_TEXT = "知识图谱中没有找到与该问题直接相关的信息。"
+FAILED_TEXT = "知识图谱暂时不可用，请稍后再试。"
+NL2CYPHER_FAILED_TEXT = "未能构造出有效的图谱查询，请换一种问法。"
+# 资格门槛拦下时给用户的话：承认边界，并指一条能继续走的路
+GATE_BLOCKED_TEXT = "知识图谱中没有与这个问题直接对应的关系，建议换到「双路」或「文献」查看。"
+ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
+
+# 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
+_DRUG_INTENTS = (Intent.DISEASE_DRUG, Intent.DRUG_DISEASE)
+
+
+class PlannerLike(Protocol):
+    """NL2Cypher 生成器的最小接口。"""
+
+    def generate(
+        self, question: str, *, name: str | None = None, hint: str | None = None
+    ) -> GraphQuery:
+        """生成一条已通过只读校验的查询。
+
+        Args:
+            question: 用户问题。
+            name: 实体名，注入为 $name。
+            hint: 上次失败的报错原文。
+
+        Returns:
+            查询计划。
+
+        Raises:
+            LLMUnavailableError: 模型不可用。
+            InvalidQueryError: 生成结果无法通过校验。
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class RecallResult:
+    """一次图谱召回的产物（不含最终 Answer 的包装）。
+
+    Attributes:
+        text: 已格式化的图谱事实文本（多跳用换行连接）。
+        evidence: 图谱证据（不带文献编号）。
+        timings: 本段耗时。
+        notes: 降级或说明。
+        status: 本段自身的结论状态。
+        intent: 主意图值。
+        failed: 图谱不可用（hybrid 据此决定是否退单路）。
+        path: 本段走的路（template / nl2cypher / none），写入 meta 供统计。
+        gate: 资格判定结果（允许原因、拦截原因或 shadow: 前缀），被拦时非空。
+        empty: 查询本身没取到任何行（单发入口用它给调用方不同的文案）。
+    """
+
+    text: str = ""
+    evidence: tuple[Evidence, ...] = ()
+    timings: dict[str, int] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()
+    status: AnswerStatus = AnswerStatus.INSUFFICIENT
+    intent: str | None = None
+    failed: bool = False
+    path: str = "none"
+    gate: str | None = None
+    empty: bool = False
+
+
+class SegmenterLike(Protocol):
+    """hybrid 需要的图谱段最小接口。"""
+
+    def collect(self, ctx: "ExecContext") -> "RecallResult":
+        """收集图谱段。"""
+        ...
+
+
+class GraphRecall:
+    """图谱召回链路。
+
+    Attributes:
+        _linker: 实体链接器（整题召回用；工具入口不需要）。
+        _classifier: 意图分类器（同上）。
+        _graph: 图谱端口。
+        _inspector: 结构自省与预演端口（可为 None，此时跳过结构白名单与 EXPLAIN）。
+        _planner: NL2Cypher 生成器（可为 None，此时只有模板能力）。
+        _limit: 单跳查询行数上限。
+        _max_hops: 规则跳数上限。
+        _max_retry: 生成失败后的重试次数（0~1），仅整题召回使用。
+        _gate_mode: 资格门槛模式，0=关（旧行为）、1=影子（只记录不拦）、2=开（拦截）。
+        _drift: 结构漂移记录器（替换语义，只报新出现的缺失）。
+    """
+
+    def __init__(
+        self,
+        graph: GraphPort,
+        *,
+        linker: LinkerLike | None = None,
+        classifier: IntentClassifier | None = None,
+        inspector: GraphInspectorPort | None = None,
+        planner: PlannerLike | None = None,
+        limit: int = 20,
+        max_hops: int = 4,
+        max_retry: int = 1,
+        gate_mode: int = 1,
+    ) -> None:
+        """装配召回依赖。
+
+        Args:
+            graph: 图谱端口。
+            linker: 实体链接器；只用 `template()` / `natural()` 时可为 None。
+            classifier: 意图分类器；同上。
+            inspector: 结构自省端口，None 表示不做白名单与预演。
+            planner: NL2Cypher 生成器，None 表示没有生成能力。
+            limit: 单跳查询行数上限。
+            max_hops: 规则跳数上限。
+            max_retry: 生成失败后的重试次数，内部夹到 0~1。
+            gate_mode: 资格门槛模式，0 关 / 1 影子 / 2 开；默认影子，先观察再拦。
+        """
+        self._graph = graph
+        self._linker = linker
+        self._classifier = classifier
+        self._inspector = inspector
+        self._planner = planner
+        self._limit = limit
+        self._max_hops = max_hops
+        self._max_retry = max(0, min(int(max_retry), 1))
+        self._gate_mode = max(0, min(int(gate_mode), 2))
+        self._drift = DriftTracker()
+
+    @property
+    def can_plan(self) -> bool:
+        """是否具备生成式查询能力（`planner` 已注入）。"""
+        return self._planner is not None
+
+    def apply_overrides(self, *, gate_mode: int | None = None) -> None:
+        """在线更新资格门槛模式（管理端配置热改）。
+
+        Args:
+            gate_mode: 0 关 / 1 影子 / 2 开；None 表示不改。
+        """
+        if gate_mode is not None:
+            self._gate_mode = max(0, min(int(gate_mode), 2))
+
+    # --- 入口一：整题召回（graph 模式、hybrid 的图谱段） ---
+    def recall(self, ctx: ExecContext, *, allow_nl2cypher: bool = True) -> RecallResult:
+        """把一个问题召回成图谱事实：模板优先，模板答不了才判资格、走生成。
+
+        Args:
+            ctx: 执行上下文。
+            allow_nl2cypher: 该调用方是否允许生成式兜底（graph / hybrid 各有一份开关）。
+
+        Returns:
+            召回结果；失败时 `failed=True`，模板与生成都没命中时 `insufficient`。
+
+        Raises:
+            RuntimeError: 未注入 linker / classifier 却调用整题召回。
+        """
+        if self._linker is None or self._classifier is None:
+            raise RuntimeError("整题召回需要 linker 与 classifier；工具入口请用 template()/natural()")
+
+        timings: dict[str, int] = {}
+        notes: list[str] = []
+
+        started = time.perf_counter()
+        try:
+            question = Question(original=ctx.text)
+            question = question.with_entities(self._linker.link(question.normalized))
+            classification = self._classifier.classify(question)
+        except DomainError as exc:
+            logger.warning("graph mode linking failed: %s", exc.code)
+            return self._failed(timings, "实体链接不可用")
+        timings["link"] = _ms(started)
+
+        hops = plan_hops(
+            classification.intent,
+            classification.alternates,
+            question.entities,
+            max_hops=self._max_hops,
+        )
+
+        facts: list[tuple[HopSpec, GraphResult]] = []
+        drug_names: list[str] = []
+        started = time.perf_counter()
+        for hop in hops:
+            try:
+                result = self._graph.execute(build_query(hop.intent, hop.entity, limit=self._limit))
+            except GraphUnavailableError as exc:
+                logger.warning("graph mode query failed: %s", exc.detail)
+                return self._failed(timings, "知识图谱查询失败")
+            if result.empty:
+                continue
+            facts.append((hop, result))
+            if hop.intent in _DRUG_INTENTS:
+                drug_names.extend(_names(result))
+            if len(facts) >= self._max_hops:
+                break
+
+        # 规则多跳：只在问题真的问到厂家时才补这一跳
+        if classification.signals.get("needs_producer"):
+            for hop in producer_hops(drug_names):
+                try:
+                    result = self._graph.execute(
+                        build_query(hop.intent, hop.entity, limit=self._limit)
+                    )
+                except GraphUnavailableError:
+                    break
+                if not result.empty:
+                    facts.append((hop, result))
+        timings["graph"] = _ms(started)
+
+        if facts:
+            return self._template_segment(facts, timings, notes, classification.intent.value)
+
+        # 模板没答上来：先判资格，再决定要不要交给 NL2Cypher（docs/08 §5.3）
+        if not (allow_nl2cypher and self.can_plan):
+            return RecallResult(
+                text=INSUFFICIENT_TEXT,
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.INSUFFICIENT,
+                intent=classification.intent.value,
+            )
+        decision = decide(classification.intent, question.entities)
+        if self._gate_mode == 2 and not decision.allowed:
+            logger.info("graph gate blocked: %s", decision.reason)
+            return RecallResult(
+                text=GATE_BLOCKED_TEXT,
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.INSUFFICIENT,
+                intent=classification.intent.value,
+                path="none",
+                gate=decision.reason,
+            )
+        return self._nl2cypher_segment(
+            ctx, question, timings, notes, classification.intent.value, decision
+        )
+
+    # --- 入口二：单发模板查询（agent 的 graph_template 工具） ---
+    def template(
+        self, intent: Intent, entity: Entity, limit: int | None = None
+    ) -> RecallResult:
+        """按预定义关系查一跳，返回格式化文本与证据。
+
+        Args:
+            intent: 图谱意图。
+            entity: 主体实体。
+            limit: 行数上限，None 用召回默认值。
+
+        Returns:
+            召回结果；`empty=True` 表示图谱里没有这条关系的数据。
+
+        Raises:
+            GraphUnavailableError: 图谱不可用，由调用方转成文本。
+        """
+        started = time.perf_counter()
+        result = self._graph.execute(build_query(intent, entity, limit=limit or self._limit))
+        timings = {"graph": _ms(started)}
+        if result.empty:
+            return RecallResult(timings=timings, intent=intent.value, path="template", empty=True)
+        formatted = format_answer(intent, entity, result)
+        return RecallResult(
+            text=formatted.text,
+            evidence=(
+                Evidence(
+                    kind=EvidenceKind.GRAPH,
+                    title=entity.name,
+                    detail=SPECS[intent].label_cn,
+                ),
+            ),
+            timings=timings,
+            status=formatted.status,
+            intent=intent.value,
+            path="template",
+        )
+
+    # --- 入口三：单发生成式查询（agent 的 nl2cypher 工具） ---
+    def natural(self, question: str, name: str | None = None) -> RecallResult:
+        """生成一条只读 Cypher 并执行，返回命中的名称。
+
+        不判资格、不做锚定、不重试：意图与实体由模型显式给出，失败原因直接回填给模型
+        让它换一种问法，比让程序替它重试更有效。
+
+        Args:
+            question: 要查询的自然语言问题。
+            name: 实体标准名，注入为 `$name`。
+
+        Returns:
+            召回结果；`empty=True` 表示查询成立但没命中。
+
+        Raises:
+            GraphUnavailableError: 图谱不可用。
+            InvalidQueryError: 生成结果未通过校验。
+            LLMUnavailableError: 模型不可用。
+        """
+        started = time.perf_counter()
+        result = self._generate_and_execute(question, name, None, self._schema(None))
+        names = _names(result)
+        return RecallResult(
+            text="、".join(names),
+            evidence=()
+            if not names
+            else (
+                Evidence(
+                    kind=EvidenceKind.GRAPH,
+                    title=name or "知识图谱",
+                    detail="自动生成的图谱查询",
+                ),
+            ),
+            timings={"graph": _ms(started)},
+            status=AnswerStatus.OK if names else AnswerStatus.INSUFFICIENT,
+            path="nl2cypher",
+            empty=not names,
+        )
+
+    # --- 模板路径 ---
+    def _template_segment(
+        self,
+        facts: list[tuple[HopSpec, GraphResult]],
+        timings: dict[str, int],
+        notes: list[str],
+        intent_value: str,
+    ) -> RecallResult:
+        """把模板查询结果整理成召回结果。
+
+        Args:
+            facts: 每跳的意图与结果。
+            timings: 已累计的耗时。
+            notes: 已有说明。
+            intent_value: 主意图值。
+
+        Returns:
+            召回结果。
+        """
+        parts: list[str] = []
+        misses: list[str] = []
+        evidence: list[Evidence] = []
+        for hop, result in facts:
+            formatted = format_answer(hop.intent, hop.entity, result)
+            # 状态以 format_answer 的结论为准：属性为空时它给的是「没找到」文案 + insufficient，
+            # 不能再因为「文本非空」把它算成成功（否则用户看到没找到、徽标却是正常）
+            if formatted.status is AnswerStatus.OK:
+                parts.append(formatted.text)
+            elif formatted.text:
+                misses.append(formatted.text)
+            evidence.append(
+                Evidence(
+                    kind=EvidenceKind.GRAPH,
+                    title=hop.entity.name,
+                    detail=SPECS[hop.intent].label_cn,
+                )
+            )
+
+        answered = bool(parts)
+        text = "\n".join(parts if answered else misses).strip()
+        return RecallResult(
+            text=text or INSUFFICIENT_TEXT,
+            evidence=tuple(evidence),
+            timings=timings,
+            notes=tuple(notes),
+            status=AnswerStatus.OK if answered else AnswerStatus.INSUFFICIENT,
+            intent=intent_value,
+            path="template",
+        )
+
+    # --- NL2Cypher 路径 ---
+    def _nl2cypher_segment(
+        self,
+        ctx: ExecContext,
+        question: Question,
+        timings: dict[str, int],
+        notes: list[str],
+        intent_value: str,
+        decision: GateDecision,
+    ) -> RecallResult:
+        """生成并执行 NL2Cypher，失败时按上限重试。
+
+        Args:
+            ctx: 执行上下文。
+            question: 已链接实体的问题。
+            timings: 已累计的耗时。
+            notes: 已有说明。
+            intent_value: 主意图值。
+            decision: 资格判定；影子模式下即使被拦也继续执行，只记录结论。
+
+        Returns:
+            召回结果。
+        """
+        name = question.entities[0].name if question.entities else None
+        schema = self._schema(notes)
+        started = time.perf_counter()
+        last_error: str | None = None
+
+        for _attempt in range(1 + self._max_retry):
+            try:
+                result = self._generate_and_execute(ctx.text, name, last_error, schema)
+            except GraphUnavailableError as exc:
+                logger.warning("nl2cypher execution failed: %s", exc.detail)
+                return self._failed(timings, "知识图谱查询失败")
+            except (InvalidQueryError, LLMUnavailableError) as exc:
+                last_error = exc.detail or exc.user_message
+                logger.info("nl2cypher attempt rejected: %s", last_error)
+                continue
+
+            timings["graph"] = _ms(started)
+            # 影子模式下被拦的问题仍然执行，只是把结论写进 gate，供灰度期统计。
+            # 判定原因优先于锚定结果：先回答「该不该生成」，再回答「生成得对不对」。
+            if decision.allowed:
+                gate_value: str | None = decision.reason
+            elif self._gate_mode == 1:
+                gate_value = f"shadow:{decision.reason}"
+            else:
+                gate_value = None
+            if result.empty:
+                return RecallResult(
+                    text=INSUFFICIENT_TEXT,
+                    timings=timings,
+                    notes=tuple(notes),
+                    status=AnswerStatus.INSUFFICIENT,
+                    intent=intent_value,
+                    path="nl2cypher",
+                    gate=gate_value,
+                    empty=True,
+                )
+            names = _names(result)
+            if self._gate_mode >= 1 and names:
+                verify_started = time.perf_counter()
+                anchored = self._anchored(decision.anchors, names)
+                # 0 毫秒也是有意义的观测值：阶段耗时里保留这一项
+                timings["verify"] = _ms(verify_started)
+                if not anchored:
+                    if self._gate_mode == 2:
+                        logger.info("graph gate rejected unanchored result")
+                        notes.append("自动生成的查询结果没有挂在实体上，已丢弃")
+                        return RecallResult(
+                            text=ANCHOR_FAILED_TEXT,
+                            timings=timings,
+                            notes=tuple(notes),
+                            status=AnswerStatus.INSUFFICIENT,
+                            intent=intent_value,
+                            path="nl2cypher",
+                            gate=REASON_RESULT_NOT_ANCHORED,
+                        )
+                    # 影子模式：只有「本来就该放行」的问题才记成锚定失败，
+                    # 否则会把「该不该生成」的结论盖掉，灰度统计就失真了
+                    if decision.allowed:
+                        gate_value = f"shadow:{REASON_RESULT_NOT_ANCHORED}"
+            notes.append("该问题由自动生成的图谱查询回答")
+            return RecallResult(
+                text=f"根据知识图谱：{'、'.join(names)}。",
+                evidence=(
+                    Evidence(
+                        kind=EvidenceKind.GRAPH,
+                        title=name or "知识图谱",
+                        detail="自动生成的图谱查询",
+                    ),
+                ),
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.OK,
+                intent=intent_value,
+                path="nl2cypher",
+                gate=gate_value,
+            )
+
+        timings["graph"] = _ms(started)
+        return RecallResult(
+            text=NL2CYPHER_FAILED_TEXT,
+            timings=timings,
+            notes=tuple(notes),
+            status=AnswerStatus.INSUFFICIENT,
+            intent=intent_value,
+            path="nl2cypher",
+            gate=decision.reason
+            if decision.allowed
+            else (f"shadow:{decision.reason}" if self._gate_mode == 1 else None),
+        )
+
+    def _generate_and_execute(
+        self, question: str, name: str | None, hint: str | None, schema: GraphSchema
+    ) -> GraphResult:
+        """生成 → 结构校验 → 预演 → 执行（唯一的生成式查询实现）。
+
+        Args:
+            question: 用户问题。
+            name: 实体名，注入为 `$name`。
+            hint: 上次失败的报错原文，用于修正重试。
+            schema: 结构白名单。
+
+        Returns:
+            查询结果。
+
+        Raises:
+            LLMUnavailableError: 未注入生成器或模型不可用。
+            InvalidQueryError: 生成结果未通过校验。
+            GraphUnavailableError: 图谱不可用。
+        """
+        if self._planner is None:
+            raise LLMUnavailableError("未注入 NL2Cypher 生成器")
+        query = self._planner.generate(question, name=name, hint=hint)
+        verify_schema(query.cypher, schema)
+        if self._inspector is not None:
+            self._inspector.explain(query)
+        return self._graph.execute(query)
+
+    def _anchored(self, anchors: Sequence[Entity], names: Sequence[str]) -> bool:
+        """校验结果是否挂在每个锚点上（R3）。
+
+        Args:
+            anchors: 锚点实体；为空说明没有可校验的基准。
+            names: 生成查询返回的名称列表。
+
+        Returns:
+            True 表示每个锚点都至少连上一个结果；查询失败按未锚定处理。
+        """
+        if not anchors or not names:
+            return False
+        for anchor in anchors:
+            try:
+                result = self._graph.execute(build_anchor_probe(anchor, names))
+            except (GraphUnavailableError, DomainError):
+                logger.warning("anchor probe failed: %s", anchor.name)
+                return False
+            hit = result.rows[0].get("hit") if result.rows else 0
+            if not hit:
+                return False
+        return True
+
+    def _schema(self, notes: list[str] | None) -> GraphSchema:
+        """读取结构白名单，并与静态声明比对漂移。
+
+        Args:
+            notes: 用于追加降级说明的列表，None 表示不需要说明。
+
+        Returns:
+            结构快照；无自省端口或读取失败时为空 GraphSchema（验证会跳过白名单）。
+        """
+        if self._inspector is None:
+            return GraphSchema()
+        try:
+            actual = self._inspector.schema()
+        except GraphUnavailableError:
+            if notes is not None:
+                notes.append("图谱结构信息不可用，已跳过结构校验")
+            return GraphSchema()
+        # 声明是提示词与白名单的真相，运行时只用来发现「库变了」。
+        # 用替换语义：同类漂移消失后再出现会重新报警，不会被一次记录永久吞掉。
+        for missing in self._drift.fresh(MEDICAL_GRAPH_SCHEMA.drift(actual)):
+            logger.warning("graph schema drift: missing %s", missing)
+        return actual
+
+    def _failed(self, timings: dict[str, int], note: str) -> RecallResult:
+        """构造一段"图谱不可用"的结果。
+
+        Args:
+            timings: 已累计耗时。
+            note: 说明。
+
+        Returns:
+            `failed=True` 的召回结果。
+        """
+        return RecallResult(
+            text=FAILED_TEXT,
+            timings=dict(timings),
+            notes=(note,),
+            status=AnswerStatus.ERROR,
+            failed=True,
+        )
+
+
+def _names(result: GraphResult) -> list[str]:
+    """抽取结果里的名称列（`name` 优先，兼容 `title`）。
+
+    Args:
+        result: 图谱查询结果。
+
+    Returns:
+        名称列表，跳过空值。
+    """
+    return [
+        str(row.get("name") or row.get("title"))
+        for row in result.rows
+        if row.get("name") or row.get("title")
+    ]
+
+
+def _ms(started: float) -> int:
+    """计算自 started 起经过的毫秒数。
+
+    Args:
+        started: perf_counter 起点。
+
+    Returns:
+        非负毫秒数。
+    """
+    return int((time.perf_counter() - started) * 1000)

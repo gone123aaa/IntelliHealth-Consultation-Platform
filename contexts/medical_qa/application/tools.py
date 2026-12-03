@@ -23,10 +23,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, Sequence
 
+from contexts.medical_qa.application.graph_recall import GraphRecall
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.graph.cypher import build_query
-from contexts.medical_qa.domain.graph.formatter import format_answer
-from contexts.medical_qa.domain.graph.verification import verify_schema
 from contexts.medical_qa.domain.intent.taxonomy import GRAPH_INTENTS, Intent
 from contexts.medical_qa.domain.model import (
     DocumentHit,
@@ -35,7 +34,7 @@ from contexts.medical_qa.domain.model import (
     Evidence,
     EvidenceKind,
 )
-from contexts.medical_qa.domain.ports import GraphInspectorPort, GraphPort
+from contexts.medical_qa.domain.ports import GraphPort
 
 logger = logging.getLogger(__name__)
 
@@ -64,14 +63,6 @@ class RetrieverLike(Protocol):
 
     def search(self, query: str, *, top_k: int | None = None) -> list[DocumentHit]:
         """执行检索。"""
-        ...
-
-
-class PlannerLike(Protocol):
-    """NL2Cypher 生成器最小接口。"""
-
-    def generate(self, question: str, *, name: str | None = None, hint: str | None = None):
-        """生成查询计划。"""
         ...
 
 
@@ -164,11 +155,14 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
 class ToolBox:
     """四个工具的实现集合。
 
+    图谱类工具（`graph_template` / `nl2cypher`）不在本文件里另写一遍取数逻辑，
+    而是调同一个 `GraphRecall`：与 graph / hybrid 共用一套只读校验、结构白名单
+    与结果取名规则（docs/08 §4）。
+
     Attributes:
-        _graph: 图谱端口。
+        _graph: 图谱端口（`drug_producer` 用）。
         _retriever: 文献检索器。
-        _planner: NL2Cypher 生成器（可为 None，此时该工具返回不可用）。
-        _inspector: 结构自省端口（可为 None，此时跳过结构校验）。
+        _recall: 图谱召回链路（可为 None，此时两个图谱工具不可用）。
         _limit: 图谱查询行数上限。
         _doc_top_k: 文献默认召回条数。
     """
@@ -178,8 +172,7 @@ class ToolBox:
         graph: GraphPort,
         retriever: RetrieverLike | None = None,
         *,
-        planner: PlannerLike | None = None,
-        inspector: GraphInspectorPort | None = None,
+        recall: GraphRecall | None = None,
         limit: int = 20,
         doc_top_k: int = 4,
     ) -> None:
@@ -188,15 +181,13 @@ class ToolBox:
         Args:
             graph: 图谱端口。
             retriever: 文献检索器。
-            planner: NL2Cypher 生成器。
-            inspector: 结构自省端口。
+            recall: 图谱召回链路；None 表示生成式与模板查询都不可用。
             limit: 图谱查询行数上限。
             doc_top_k: 文献默认召回条数。
         """
         self._graph = graph
         self._retriever = retriever
-        self._planner = planner
-        self._inspector = inspector
+        self._recall = recall
         self._limit = limit
         self._doc_top_k = doc_top_k
 
@@ -260,24 +251,16 @@ class ToolBox:
         intent = Intent(raw_intent)
         entity = Entity(name=entity_name, label=_subject_label(intent))
         limit = _as_int(args.get("limit"), self._limit)
-        result = self._graph.execute(build_query(intent, entity, limit=limit))
+        if self._recall is None:
+            return ToolOutcome(text="错误：图谱查询能力不可用。", ok=False, note="no_recall")
+        result = self._recall.template(intent, entity, limit)
         if result.empty:
             return ToolOutcome(
                 text=f"图谱中没有「{entity_name}」的{raw_intent}数据。",
                 ok=True,
                 note="empty",
             )
-        formatted = format_answer(intent, entity, result)
-        return ToolOutcome(
-            text=formatted.text,
-            evidence=(
-                Evidence(
-                    kind=EvidenceKind.GRAPH,
-                    title=entity_name,
-                    detail=formatted.evidence[0].detail if formatted.evidence else "知识图谱",
-                ),
-            ),
-        )
+        return ToolOutcome(text=result.text, evidence=result.evidence)
 
     def _nl2cypher(self, args: Mapping[str, Any]) -> ToolOutcome:
         """生成并执行只读 Cypher。
@@ -288,38 +271,17 @@ class ToolBox:
         Returns:
             查询结果文本与图谱证据。
         """
-        if self._planner is None:
+        if self._recall is None or not self._recall.can_plan:
             return ToolOutcome(text="错误：自动查询能力不可用。", ok=False, note="no_planner")
         question = str(args.get("question") or "").strip()
         if not question:
             return ToolOutcome(text="错误：缺少 question 参数。", ok=False, note="missing_question")
         entity_name = str(args.get("entity") or "").strip() or None
 
-        query = self._planner.generate(question, name=entity_name)
-        schema = self._inspector.schema() if self._inspector is not None else None
-        if schema is not None:
-            verify_schema(query.cypher, schema)
-        if self._inspector is not None:
-            self._inspector.explain(query)
-
-        result = self._graph.execute(query)
-        names = [
-            str(row.get("name") or row.get("title"))
-            for row in result.rows
-            if row.get("name") or row.get("title")
-        ]
-        if not names:
+        result = self._recall.natural(question, entity_name)
+        if result.empty:
             return ToolOutcome(text="查询成功，但图谱中没有匹配数据。", ok=True, note="empty")
-        return ToolOutcome(
-            text="图谱查询结果：" + "、".join(names),
-            evidence=(
-                Evidence(
-                    kind=EvidenceKind.GRAPH,
-                    title=entity_name or "知识图谱",
-                    detail="自动生成的图谱查询",
-                ),
-            ),
-        )
+        return ToolOutcome(text="图谱查询结果：" + result.text, evidence=result.evidence)
 
     def _doc_search(self, args: Mapping[str, Any]) -> ToolOutcome:
         """检索文献。

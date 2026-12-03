@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contexts.medical_qa.application.graph_recall import GraphRecall
 from contexts.medical_qa.application.tools import TOOL_SPECS, ToolBox
 from contexts.medical_qa.domain.errors import GraphUnavailableError
 from contexts.medical_qa.domain.model import GraphQuery, GraphResult
@@ -41,11 +42,11 @@ class StubInspector:
 
 
 def make_box(graph=None, retriever=None, planner=None, inspector=None) -> ToolBox:
+    target = graph or FakeGraph(rows=HIT.rows, columns=HIT.columns)
     return ToolBox(
-        graph or FakeGraph(rows=HIT.rows, columns=HIT.columns),
+        target,
         retriever,
-        planner=planner,
-        inspector=inspector,
+        recall=GraphRecall(target, planner=planner, inspector=inspector),
     )
 
 

@@ -19,6 +19,7 @@ from typing import Callable, Mapping
 from contexts.medical_qa.application.agent import MultiHopAgent
 from contexts.medical_qa.application.executor.agent_executor import AgentExecutor, DagFallback
 from contexts.medical_qa.application.executor.graph_executor import GraphExecutor
+from contexts.medical_qa.application.graph_recall import GraphRecall
 from contexts.medical_qa.application.executor.hybrid_executor import HybridExecutor
 from contexts.medical_qa.application.tools import ToolBox
 from contexts.medical_qa.application.linker import LazyEntityLinker
@@ -126,30 +127,29 @@ def build_container(settings: Settings | None = None) -> Container:
         graph_limit=settings.graph_topk,
         doc_top_k=settings.final_topk,
     )
-    graph_executor = GraphExecutor(
-        linker,
-        classifier,
+    # 三处调用方共用一套召回：graph 模式、hybrid 的图谱段、agent 的两个图谱工具。
+    # 生成器与召回各只建一个实例（改造前 NL2Cypher 建了三个，校验/取名逻辑两份）。
+    planner = NL2Cypher(llm, limit=settings.graph_topk) if settings.llm_configured else None
+    recall = GraphRecall(
         graph,
+        linker=linker,
+        classifier=classifier,
         inspector=graph,
-        nl2cypher=NL2Cypher(llm, limit=settings.graph_topk) if settings.llm_configured else None,
-        llm=llm,
+        planner=planner,
         limit=settings.graph_topk,
-        allow_nl2cypher=settings.graph_nl2cypher,
         max_retry=settings.nl2cypher_max_retry,
         gate_mode=settings.graph_recall_gate,
     )
+    graph_executor = GraphExecutor(
+        recall=recall,
+        llm=llm,
+        allow_nl2cypher=settings.graph_nl2cypher,
+    )
     # hybrid 的图谱段：不摘要（避免融合前多花一次 LLM），兜底开关独立
     graph_segmenter = GraphExecutor(
-        linker,
-        classifier,
-        graph,
-        inspector=graph,
-        nl2cypher=NL2Cypher(llm, limit=settings.graph_topk) if settings.llm_configured else None,
+        recall=recall,
         llm=None,
-        limit=settings.graph_topk,
         allow_nl2cypher=settings.hybrid_nl2cypher,
-        max_retry=settings.nl2cypher_max_retry,
-        gate_mode=settings.graph_recall_gate,
     )
     hybrid_executor = HybridExecutor(
         graph_segmenter,
@@ -158,12 +158,10 @@ def build_container(settings: Settings | None = None) -> Container:
         doc_top_k=settings.hybrid_doc_top_k,
         evidence_limit=3,
     )
-    tool_planner = NL2Cypher(llm, limit=settings.graph_topk) if settings.llm_configured else None
     toolbox = ToolBox(
         graph,
         retriever,
-        planner=tool_planner,
-        inspector=graph,
+        recall=recall,
         limit=settings.graph_topk,
         doc_top_k=4,
     )
@@ -206,8 +204,8 @@ def build_container(settings: Settings | None = None) -> Container:
         retriever.apply_overrides(min_score=values.get("retrieval_min_score"))  # type: ignore[arg-type]
         gate_mode = values.get("graph_recall_gate")
         if gate_mode is not None:
-            graph_executor.apply_overrides(gate_mode=int(gate_mode))
-            graph_segmenter.apply_overrides(gate_mode=int(gate_mode))
+            # 三个调用方共用同一个召回实例，改一次即全生效
+            recall.apply_overrides(gate_mode=int(gate_mode))
 
     def milvus_deep() -> str:
         """深检向量库：真的查一次集合行数。"""
