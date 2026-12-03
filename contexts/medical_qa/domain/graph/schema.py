@@ -7,12 +7,15 @@
 
 主要定义：
 - 数据类：GraphSchemaSpec。
+- 类：DriftTracker（只报新出现的漂移）。
 - 常量：MEDICAL_GRAPH_SCHEMA。
 
 设计取舍（docs/08 §5.3、§13.6）：
 - 以静态声明为准：提示词必须稳定，否则同一个问题每次生成的查询形态都不一样，
   评测与灰度样本都不可比。
 - 运行时自省只用于「漂移告警」：库结构变了就记一行日志，不阻断问答。
+- 标签、关系、属性名三类都比，属性只到「全局属性键」级别：`db.propertyKeys`
+  不区分标签，能发现改名与删除，不能证明某个属性仍挂在某个标签上。
 """
 
 from __future__ import annotations
@@ -29,6 +32,9 @@ _RULES = """规则：
 3. 必须包含 LIMIT，最多 20。
 4. RETURN 里返回的名称统一写成 `AS name`，便于程序读取。
 5. 只输出一段 Cypher，不要解释，不要 Markdown。"""
+
+# 声明里给模型看的「(列表)」标注，比对属性名时要剥掉
+_LIST_SUFFIX = "(列表)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +67,21 @@ class GraphSchemaSpec:
         """
         return tuple(dict.fromkeys(relation for _, relation, _ in self.relation_edges))
 
+    @property
+    def properties(self) -> tuple[str, ...]:
+        """返回全部属性名（去重、保序、去掉「(列表)」标注）。
+
+        Returns:
+            属性名元组。
+        """
+        names: list[str] = []
+        for declared in self.node_properties.values():
+            for name in declared:
+                bare = name.replace(_LIST_SUFFIX, "")
+                if bare not in names:
+                    names.append(bare)
+        return tuple(names)
+
     def prompt(self) -> str:
         """生成 NL2Cypher 的 system prompt。
 
@@ -83,11 +104,17 @@ class GraphSchemaSpec:
     def drift(self, actual: GraphSchema) -> tuple[str, ...]:
         """比对声明与运行时自省结果。
 
+        三类都比：标签、关系、属性名。属性是「全局属性键」级别的比对——库里
+        `db.propertyKeys` 不区分标签，只能证明这个键还存在，不能证明它仍挂在
+        `Disease` 上；够用来发现改名与删除。
+
         Args:
-            actual: 运行时读到的结构快照；标签为空表示结构未知，此时不报漂移。
+            actual: 运行时读到的结构快照。标签为空表示结构未知；属性为空表示
+                「不校验属性」（`GraphSchema` 的既有语义），两种都跳过对应比对。
 
         Returns:
-            缺失的标签/关系描述列表，形如 ``label:Producer``、``relation:drugs_of``。
+            缺失项描述，形如 ``label:Producer``、``relation:drugs_of``、
+            ``property:cure_prob``。
         """
         if not actual.labels:
             return ()
@@ -100,7 +127,39 @@ class GraphSchemaSpec:
             for relation in self.relations
             if relation not in actual.relations
         )
+        if actual.properties:
+            problems.extend(
+                f"property:{name}"
+                for name in self.properties
+                if name not in actual.properties
+            )
         return tuple(problems)
+
+
+class DriftTracker:
+    """记录上一次报告的漂移，只把「这一轮新出现的」交出来。
+
+    用替换语义而不是累加：漂移消失后再次出现时应该重新报警（比如图谱重建
+    后又丢了一次 `Producer`），累加集合会把第二次吞掉。
+    """
+
+    def __init__(self) -> None:
+        """初始状态下没有任何已报告的漂移。"""
+        self._seen: frozenset[str] = frozenset()
+
+    def fresh(self, drift: tuple[str, ...]) -> tuple[str, ...]:
+        """更新已报告集合并返回新出现的漂移项。
+
+        Args:
+            drift: 本轮比对结果。
+
+        Returns:
+            上一轮没有、这一轮出现的项，已排序。
+        """
+        current = frozenset(drift)
+        fresh = tuple(sorted(current - self._seen))
+        self._seen = current
+        return fresh
 
 
 MEDICAL_GRAPH_SCHEMA = GraphSchemaSpec(

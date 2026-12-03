@@ -7,7 +7,11 @@
 
 from __future__ import annotations
 
-from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, GraphSchemaSpec
+from contexts.medical_qa.domain.graph.schema import (
+    MEDICAL_GRAPH_SCHEMA,
+    DriftTracker,
+    GraphSchemaSpec,
+)
 from contexts.medical_qa.domain.model import GraphSchema
 
 
@@ -45,10 +49,40 @@ def test_drift_is_silent_when_schema_unknown():
     assert MEDICAL_GRAPH_SCHEMA.drift(GraphSchema()) == ()
 
 
-def test_declaration_is_immutable_and_order_stable():
+def test_drift_reports_missing_property():
+    # 属性只到「全局属性键」级别：能发现改名/删除，不能证明挂在某个标签上
+    actual = GraphSchema(
+        labels=frozenset(MEDICAL_GRAPH_SCHEMA.labels),
+        relations=frozenset(MEDICAL_GRAPH_SCHEMA.relations),
+        properties=frozenset({"name", "desc", "cause"}),
+    )
+    drift = MEDICAL_GRAPH_SCHEMA.drift(actual)
+    assert "property:cure_prob" in drift
+    assert "property:cure_way" in drift  # 声明里的「(列表)」标注已剥掉
+    assert not any(item == "property:name" for item in drift)
+
+
+def test_drift_skips_properties_when_unknown():
+    # 属性集合为空表示「不校验属性」，与 GraphSchema 既有语义一致
+    actual = GraphSchema(labels=frozenset(MEDICAL_GRAPH_SCHEMA.labels))
+    assert not any(item.startswith("property:") for item in MEDICAL_GRAPH_SCHEMA.drift(actual))
+
+
+def test_drift_tracker_only_reports_new_items():
+    tracker = DriftTracker()
+    assert tracker.fresh(("label:Producer", "label:Drug")) == ("label:Drug", "label:Producer")
+    # 同一批漂移第二轮不再重复报
+    assert tracker.fresh(("label:Producer", "label:Drug")) == ()
+    # 替换语义：消失后再出现要重新报
+    assert tracker.fresh(()) == ()
+    assert tracker.fresh(("label:Producer",)) == ("label:Producer",)
+
+
+def test_declaration_order_is_stable():
     spec = GraphSchemaSpec(
         node_properties={"Disease": ("name",), "Drug": ("name",)},
         relation_edges=(("Disease", "recommand_drug", "Drug"),),
     )
     assert spec.labels == ("Disease", "Drug")
     assert spec.relations == ("recommand_drug",)
+    assert spec.properties == ("name",)

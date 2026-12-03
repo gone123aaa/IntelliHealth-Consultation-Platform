@@ -39,7 +39,7 @@ from contexts.medical_qa.domain.graph.gate import (
     build_anchor_probe,
     decide,
 )
-from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA
+from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
 from contexts.medical_qa.domain.graph.summarize import summarize_or_truncate
 from contexts.medical_qa.domain.graph.verification import verify_schema
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
@@ -71,9 +71,6 @@ ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
 _DRUG_INTENTS = (Intent.DISEASE_DRUG, Intent.DRUG_DISEASE)
-
-# 结构漂移只在首次发现时记一条日志，避免每次问答都刷屏
-_DRIFT_SEEN: set[str] = set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +189,7 @@ class GraphExecutor:
         self._allow_nl2cypher = allow_nl2cypher and nl2cypher is not None
         self._max_retry = max(0, min(int(max_retry), 1))
         self._gate_mode = max(0, min(int(gate_mode), 2))
+        self._drift = DriftTracker()
 
     def apply_overrides(self, *, gate_mode: int | None = None) -> None:
         """在线更新资格门槛模式（管理端配置热改）。
@@ -533,11 +531,10 @@ class GraphExecutor:
         except GraphUnavailableError:
             notes.append("图谱结构信息不可用，已跳过结构校验")
             return GraphSchema()
-        # 声明是提示词与白名单的真相，运行时只用来发现「库变了」
-        for missing in MEDICAL_GRAPH_SCHEMA.drift(actual):
-            if missing not in _DRIFT_SEEN:
-                _DRIFT_SEEN.add(missing)
-                logger.warning("graph schema drift: missing %s", missing)
+        # 声明是提示词与白名单的真相，运行时只用来发现「库变了」。
+        # 用替换语义：同类漂移消失后再出现会重新报警，不会被一次记录永久吞掉。
+        for missing in self._drift.fresh(MEDICAL_GRAPH_SCHEMA.drift(actual)):
+            logger.warning("graph schema drift: missing %s", missing)
         return actual
 
     def _failed(self, timings: dict[str, int], note: str) -> GraphSegment:
