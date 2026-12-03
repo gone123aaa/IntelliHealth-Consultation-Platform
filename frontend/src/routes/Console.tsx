@@ -12,7 +12,7 @@ import {
   renameConversation,
 } from '../lib/api'
 import { prefersReducedMotion } from '../lib/motion'
-import { MODE_GUIDES, PROMPT_GROUPS, type ConsoleMode } from '../lib/prompts'
+import { MODE_GUIDES, PROMPT_GROUPS, fitsMode, type ConsoleMode } from '../lib/prompts'
 import { useSession } from '../lib/session'
 import {
   MODE_LABELS,
@@ -320,18 +320,6 @@ export default function Console() {
     }
   }, [params, setParams])
 
-  // 从 Landing 带过来的问题：新建会话后自动发送一次
-  const autoSentRef = useRef(false)
-  useEffect(() => {
-    const incoming = params.get('q')
-    if (!incoming || autoSentRef.current) return
-    autoSentRef.current = true
-    void send(incoming, mode)
-    const next = new URLSearchParams(params)
-    next.delete('q')
-    setParams(next, { replace: true })
-  }, [params, mode, send, setParams])
-
   const switchMode = (next: ConsoleMode) => {
     if (next === mode) return
     setActiveCite(null)
@@ -392,6 +380,13 @@ export default function Console() {
   const modeConflict = conversationId !== null && conversationMode !== null && conversationMode !== mode
   const guide = MODE_GUIDES[mode]
   const activeGroup = PROMPT_GROUPS.find((item) => item.id === group) ?? PROMPT_GROUPS[0]
+  // 当前模式走不通的那几条排到第二段：点了照样发，失败由平台自己说明
+  const usablePrompts = activeGroup.items.filter((item) => fitsMode(item, mode))
+  const blockedPrompts = activeGroup.items.filter((item) => !fitsMode(item, mode))
+  const blockedNote =
+    mode === 'graph'
+      ? '图谱按疾病组织，只认「某病有哪些症状 / 用药 / 饮食 / 检查 / 科室」这类关系；下面这几条它答不到。'
+      : '文献库里没有这个话题，换到别的模式也不一定能答。'
   const evidence = lastAssistant?.evidence ?? []
   const graphEvidence = evidence.filter((item) => stageOf(item) === 'graph')
   const docEvidence = evidence.filter((item) => stageOf(item) === 'rag')
@@ -600,19 +595,38 @@ export default function Console() {
               ))}
             </div>
             <div className={styles.promptChips}>
-              {activeGroup.items.map((item) => (
+              {usablePrompts.map((item) => (
                 <button
-                  key={item}
+                  key={item.text}
                   type="button"
                   className={styles.promptChip}
                   data-boundary={activeGroup.id === 'edge'}
-                  onClick={() => void send(item, mode)}
+                  onClick={() => void send(item.text, mode)}
                   title={`用「${MODE_ALIAS[mode]}」模式提问`}
                 >
-                  {item}
+                  {item.text}
                 </button>
               ))}
             </div>
+            {blockedPrompts.length > 0 && (
+              <div className={styles.promptBlocked}>
+                <p className={styles.promptBlockedNote}>{blockedNote}</p>
+                <div className={styles.promptChips}>
+                  {blockedPrompts.map((item) => (
+                    <button
+                      key={item.text}
+                      type="button"
+                      className={styles.promptChip}
+                      data-blocked="true"
+                      onClick={() => void send(item.text, mode)}
+                      title={item.why ?? `用「${MODE_ALIAS[mode]}」模式提问`}
+                    >
+                      {item.text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {activeGroup.hint && <p className={styles.promptHint}>{activeGroup.hint}</p>}
           </div>
 
