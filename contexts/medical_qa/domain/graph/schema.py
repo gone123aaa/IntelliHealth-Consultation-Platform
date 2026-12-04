@@ -25,14 +25,17 @@ from typing import Mapping
 
 from contexts.medical_qa.domain.model import GraphSchema
 
-# NL2Cypher 的行为约束：只读、参数化、必须带 LIMIT 与 AS name
+# NL2Cypher 的行为约束：只读、字面量、必须带 LIMIT 与 AS name
 _RULES = """规则：
 1. 只允许 MATCH / OPTIONAL MATCH / WHERE / WITH / RETURN / ORDER BY / LIMIT，禁止任何写操作。
-2. 用户提到的实体名用参数传入：单个实体用 $name1，多个实体用 $name1、$name2…；禁止把实体名拼成字符串。
+2. 实体名直接写成字符串字面量，用单引号、写在节点的大括号里：`(s:Symptom {{name:'腹痛'}})`。不要用 $ 参数，不要拼接字符串。
 3. 必须包含 LIMIT，最多 {limit} 条。
 4. RETURN 里返回的名称统一写成 `AS name`，便于程序读取。
 5. 只输出一段 Cypher，不要解释，不要 Markdown。
-6. 问题里的多个实体要求「同时满足」时，把它们连到同一个变量上（交集）；不要写成两个互不相干的 MATCH。"""
+6. 问题里有两个实体要求「同时满足」时，把它们写成同一个 MATCH 里的两个模式、共享同一个变量（交集）：
+   MATCH (d:Disease)-[:has_symptom]->(s1:Symptom {{name:'腹痛'}}), (d)-[:has_symptom]->(s2:Symptom {{name:'发烧'}})
+   RETURN DISTINCT d.name AS name LIMIT 30
+   不要写成两个互不相干的 MATCH（那是在罗列，不是交集）。"""
 
 # 声明里给模型看的「(列表)」标注，比对属性名时要剥掉
 _LIST_SUFFIX = "(列表)"

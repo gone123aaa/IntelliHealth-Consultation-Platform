@@ -178,7 +178,7 @@ def test_nl2cypher_discards_result_that_is_not_anchored():
     box = ToolBox(unanchored, recall=GraphRecall(unanchored, planner=StubPlanner(query)))
     outcome = box.call("nl2cypher", {"question": "高血压有什么症状", "entity": "高血压"})
     assert outcome.ok is False
-    assert outcome.note == "result_not_anchored"
+    assert outcome.note == "unanchored"
     assert "不可信" in outcome.text
     assert outcome.evidence == ()
 

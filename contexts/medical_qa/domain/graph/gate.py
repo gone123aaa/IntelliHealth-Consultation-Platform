@@ -1,7 +1,8 @@
 """NL2Cypher 的资格判定与锚定校验。
 
 职责：
-- 判断一个问题是否「够资格」交给模型生成 Cypher（R1）。
+- 判断一个问题是否「在图谱的能力范围内」（R1），结论写进 meta.gate，用于统计
+  与兜底文案的选择——2026-12 起**不再决定要不要生成**，生成永远先跑。
 - 为锚定校验构造一条只读查询（R3）：结果必须挂在锚点上。
 
 主要定义：
@@ -9,14 +10,14 @@
 - 函数：decide（资格判定）、build_anchor_probe（带标签的锚定校验）、
   build_name_probe（只知道名字时的锚定校验，给 agent 的生成工具用）。
 
-设计取舍（docs/08 §5.3、§13.6、§13.16）：
+设计取舍（docs/08 §5.3、§13.6、§13.17）：
 - 「图谱意图 + 该意图的主体实体」是最稳的一类：关系由意图确定，模型只是在同一
   关系族里换写法。
-- 多锚点准入 2026-12-03 删除过一轮（灰度 2/2 错放，复合题答成「A、B」罗列），
-  2026-12-04 改成「放行 + 形状校验」重新开一条缝：生成之后要求所有锚点连到
-  同一个变量（V10），比较题在这一步被丢掉，交集题才放得过去。
+- 门禁前移到生成之前曾经让「比较题 / 无锚点题」在 26 ms 内被拦死，而那些题正是
+  生成最能发挥的地方（docs/08 §13.17）。现在判定只用于解释：生成失败、模板也查空
+  时，用 `allowed` 决定给「能力边界」还是「没查到」的文案。
 - 资格判定（R1）只用于整题召回；agent 的工具入口不做 R1（意图与实体由模型显式
-  给出），但**做锚定（R3）**：结果连不回实体就丢弃，避免把不相关结果当事实用。
+  给出），但**做锚定（R3）**：结果连不回实体就标记，不静默当成事实。
 """
 
 from __future__ import annotations
@@ -28,13 +29,12 @@ from contexts.medical_qa.domain.graph.validator import prepare
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import Entity, GraphQuery
 
-# 判定原因：写入 meta.gate，便于统计「哪些问题被拦」「为什么被拦」
+# 判定原因：写入 meta.gate，便于统计「哪些问题超出能力范围」「为什么」
 REASON_INTENT_ANCHOR = "intent_anchor"
 REASON_MULTI_ANCHOR = "multi_anchor"
 REASON_NO_GRAPH_INTENT = "no_graph_intent"
 REASON_NO_ANCHOR = "no_anchor"
-REASON_RESULT_NOT_ANCHORED = "result_not_anchored"
-REASON_SHAPE_REJECTED = "shape_rejected"
+REASON_UNANCHORED = "unanchored"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,9 +42,10 @@ class GateDecision:
     """一次资格判定的结果。
 
     Attributes:
-        allowed: 是否允许生成 Cypher。
+        allowed: 问题是否落在图谱的能力范围内；只用于 meta 与兜底文案，
+            不决定是否生成（生成永远先跑）。
         reason: 判定原因（见 REASON_* 常量）。
-        anchors: 用于锚定校验的实体；被拦时保留已有锚点供统计。
+        anchors: 用于锚定校验的实体；超范围时保留已有锚点供统计。
     """
 
     allowed: bool
@@ -53,13 +54,11 @@ class GateDecision:
 
 
 def decide(intent: Intent, entities: Sequence[Entity]) -> GateDecision:
-    """判断是否允许为该问题生成 Cypher。
+    """判断问题是否落在图谱的能力范围内。
 
     规则（按顺序）：
-    1. 图谱意图 + 该意图的主体实体 → 放行（模板已在同一关系族里查空）。
-    2. 两个及以上实体 → 放行，交给生成 + 形状校验（V10）与逐锚点锚定。
-       2026-12-04 起：多锚点不再一票否决，改由「生成的语句必须把锚点连到同一个
-       变量」来判——比较题会在形状校验那步被丢掉，交集题才能过。
+    1. 图谱意图 + 该意图的主体实体 → `intent_anchor`。
+    2. 两个及以上实体 → `multi_anchor`（交集题、比较题都落在这里）。
     3. 没有可映射到图谱关系的意图（单实体开放问法）→ `no_graph_intent`。
     4. 有意图但缺主体实体，或没有实体 → `no_anchor`。
 

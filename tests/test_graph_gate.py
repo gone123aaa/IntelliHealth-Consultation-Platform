@@ -1,16 +1,15 @@
-"""P0：图谱资格门槛（R1）与锚定校验（R3）。
+"""P0：图谱资格判定（R1）与锚定校验（R3）。
 
-验收点（docs/08 §5.3、§13.6）：
-- R1：只放行「图谱意图 + 主体实体」；开放问法、比较问法、无锚点一律拦下。
-- 影子模式（1）：照常生成，只把结论写进 gate，不改变答案。
-- 开启模式（2）：被拦时不调用模型、直接依据不足；结果未锚定同样拒绝。
+验收点（docs/08 §5.3、§13.17）：
+- R1 只写 meta：开放问法、比较问法、无锚点照常生成，判定结论用于解释；
+- 锚定失败不再丢结果：`gate=unanchored`，答案照给；
+- 门槛模式 0/1/2 只影响 meta 的写法（None / shadow:原因 / 原因）。
 """
 
 from __future__ import annotations
 
 from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.executor.graph_executor import (
-    ANCHOR_FAILED_TEXT,
     GATE_BLOCKED_TEXT,
     GraphExecutor,
 )
@@ -19,7 +18,7 @@ from contexts.medical_qa.domain.graph.gate import (
     REASON_MULTI_ANCHOR,
     REASON_NO_ANCHOR,
     REASON_NO_GRAPH_INTENT,
-    REASON_RESULT_NOT_ANCHORED,
+    REASON_UNANCHORED,
     build_anchor_probe,
     decide,
 )
@@ -154,8 +153,7 @@ def test_intent_anchor_is_allowed():
 
 
 def test_two_anchors_are_allowed_with_multi_anchor_reason():
-    # 2026-12-04 起：多锚点不再一票否决，交给生成 + 形状校验（V10）与逐锚点锚定；
-    # 灰度首轮那 2 道「A 和 B」比较题会在形状校验那步被丢掉
+    # 多锚点（交集 / 比较）单列一个原因，便于统计「这类问题占多少」
     decision = decide(Intent.OPEN_QUESTION, [GAO, TANG])
     assert decision.allowed is True
     assert decision.reason == REASON_MULTI_ANCHOR
@@ -207,18 +205,19 @@ def test_gate_off_keeps_old_behaviour():
     assert not any("count(DISTINCT" in query.cypher for query in graph.queries)
 
 
-def test_gate_on_blocks_open_question():
+def test_gate_on_still_generates_open_question():
+    # 2026-12 起门禁后置：判为「超范围」的问题照样先跑生成，判定只写进 meta
     planner = FakePlanner([GOOD_QUERY])
+    graph = RoutingGraph([HIT])
     answer = make_executor(
-        RoutingGraph([EMPTY]),
+        graph,
         planner,
         classification=Classification(Intent.OPEN_QUESTION, 0.3),
         gate_mode=2,
     ).run(ctx("高血压会遗传吗"))
-    assert planner.calls == []
-    assert answer.status is AnswerStatus.INSUFFICIENT
-    assert answer.text == GATE_BLOCKED_TEXT
-    assert answer.graph_path == "none"
+    assert len(planner.calls) == 1
+    assert answer.status is AnswerStatus.OK
+    assert answer.graph_path == "nl2cypher"
     assert answer.gate == REASON_NO_GRAPH_INTENT
 
 
@@ -235,21 +234,15 @@ def test_gate_shadow_still_answers_but_records_would_block():
     assert answer.gate == f"shadow:{REASON_NO_GRAPH_INTENT}"
 
 
-def test_gate_on_rejects_unanchored_result():
+def test_unanchored_result_is_kept_but_flagged():
+    # 探针是「标记可疑」，不是「一票否决」：链接器自己会把两个病并成一个名字，
+    # 一票否决等于把它的错误放大成用户的损失
     planner = FakePlanner([GOOD_QUERY])
     graph = RoutingGraph([HIT], probe=PROBE_MISS)
     answer = make_executor(graph, planner, gate_mode=2).run(ctx())
-    assert answer.status is AnswerStatus.INSUFFICIENT
-    assert answer.text == ANCHOR_FAILED_TEXT
-    assert answer.gate == REASON_RESULT_NOT_ANCHORED
-
-
-def test_gate_shadow_keeps_unanchored_result_but_flags_it():
-    planner = FakePlanner([GOOD_QUERY])
-    graph = RoutingGraph([HIT], probe=PROBE_MISS)
-    answer = make_executor(graph, planner, gate_mode=1).run(ctx())
     assert answer.status is AnswerStatus.OK
-    assert answer.gate == f"shadow:{REASON_RESULT_NOT_ANCHORED}"
+    assert answer.gate == REASON_UNANCHORED
+    assert any("没能" in note for note in answer.notes)
 
 
 def test_anchor_probe_cost_is_recorded():

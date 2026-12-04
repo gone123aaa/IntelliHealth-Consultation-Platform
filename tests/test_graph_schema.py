@@ -42,7 +42,9 @@ def test_prompt_contains_all_nodes_and_edges():
     for subject, relation, obj in MEDICAL_GRAPH_SCHEMA.relation_edges:
         assert f"({subject})-[:{relation}]->({obj})" in prompt
     assert "只输出一段 Cypher" in prompt
-    assert "$name" in prompt
+    # 实体名写字面量（2026-12 起）；规则里不能再出现 $name 参数
+    assert "{name:'腹痛'}" in prompt
+    assert "$name" not in prompt
     assert "AS name" in prompt
 
 

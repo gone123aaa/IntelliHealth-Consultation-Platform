@@ -26,7 +26,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from contexts.medical_qa.application.graph_recall import GraphRecall
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.graph.cypher import build_query
-from contexts.medical_qa.domain.graph.gate import REASON_RESULT_NOT_ANCHORED
+from contexts.medical_qa.domain.graph.gate import REASON_UNANCHORED
 from contexts.medical_qa.domain.intent.taxonomy import GRAPH_INTENTS, Intent
 from contexts.medical_qa.domain.model import (
     DocumentHit,
@@ -292,12 +292,12 @@ class ToolBox:
             )
 
         result = self._recall.natural(question, entity_name, verify_anchor=True)
-        if result.gate == REASON_RESULT_NOT_ANCHORED:
+        if result.gate == REASON_UNANCHORED:
             return ToolOutcome(
                 text=f"查询结果没有挂在「{entity_name}」上，判定为不可信，已丢弃。"
                 "请改用 graph_template，或换一种问法。",
                 ok=False,
-                note=REASON_RESULT_NOT_ANCHORED,
+                note=REASON_UNANCHORED,
             )
         if result.empty:
             return ToolOutcome(text="查询成功，但图谱中没有匹配数据。", ok=True, note="empty")

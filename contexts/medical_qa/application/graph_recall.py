@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, Sequence
@@ -36,20 +37,18 @@ from contexts.medical_qa.domain.errors import (
     GraphUnavailableError,
     InvalidQueryError,
     LLMUnavailableError,
-    ShapeRejectedError,
 )
 from contexts.medical_qa.domain.graph.cypher import build_count, build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer, relation_sentence
 from contexts.medical_qa.domain.graph.gate import (
-    REASON_RESULT_NOT_ANCHORED,
-    REASON_SHAPE_REJECTED,
+    REASON_UNANCHORED,
     GateDecision,
     build_anchor_probe,
     build_name_probe,
     decide,
 )
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
-from contexts.medical_qa.domain.graph.verification import verify_anchor_shape, verify_schema
+from contexts.medical_qa.domain.graph.verification import verify_schema
 from contexts.medical_qa.domain.graph.validator import effective_limit, page, set_limit
 from contexts.medical_qa.domain.intent.classifier import Classification, IntentClassifier
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
@@ -76,7 +75,8 @@ FAILED_TEXT = "知识图谱暂时不可用，请稍后再试。"
 NL2CYPHER_FAILED_TEXT = "未能构造出有效的图谱查询，请换一种问法。"
 # 资格门槛拦下时给用户的话：承认边界，并指一条能继续走的路
 GATE_BLOCKED_TEXT = "知识图谱中没有与这个问题直接对应的关系，建议换到「双路」或「文献」查看。"
-SHAPE_REJECTED_TEXT = "图谱里无法把多个实体放在一起做比较。可以分别问「糖尿病有什么症状」「高血压有什么症状」，或换到「双路」「文献」查看。"
+# 锚定复核失败时的说明：结果照给，但告诉用户「没能在图谱里复核到」
+UNANCHORED_NOTE = "生成的结果没能在图谱里回溯到问题中的实体，仅供参考"
 ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
@@ -259,18 +259,19 @@ class GraphRecall:
             return self._failed(timings, "实体链接不可用")
         timings["link"] = _ms(started)
 
-        # ① 生成优先：门槛放行才生成；被拦、生成失败、结果为空都不终止，继续往下兜底
+        # ① 生成优先：判定结论只写进 meta，不再决定要不要生成。
+        #    「该不该生成」比「生成一次」贵得多——门禁前移时，比较题 26 ms 就被拦死，
+        #    而那正是生成最能发挥的地方（docs/08 §13.17）。
         decision = decide(classification.intent, question.entities)
         generated: RecallResult | None = None
-        allowed = self._generation_allowed(decision)
-        if allow_nl2cypher and self.can_plan and allowed:
+        if allow_nl2cypher and self.can_plan:
             generated = self._nl2cypher_segment(
                 ctx, question, timings, notes, classification.intent.value, decision
             )
             if generated.status is AnswerStatus.OK:
                 return generated
-        elif not allowed:
-            notes.append("生成查询被门槛拦下，改用模板")
+        else:
+            notes.append("未启用生成式查询，直接走模板")
 
         # ② 模板兜底：规则多跳，一跳都没数据时返回 None
         try:
@@ -279,10 +280,7 @@ class GraphRecall:
             logger.warning("graph mode query failed: %s", exc.detail)
             return self._failed(timings, "知识图谱查询失败")
         if template is not None:
-            # 被拦的问题也给了回答，但拦截原因要留在 gate 里，
-            # 否则灰度统计会把「拦住但模板答了」记成「没拦」
-            if decision.allowed:
-                return template
+            # 模板答了也把判定结论带上：日志里要能看出「这题本来被判为超范围」
             return replace(template, gate=self._gate_value(decision))
 
         # ③ 两条路都没结果：优先回报生成段的具体结论（锚定失败 / 构造失败），
@@ -308,22 +306,6 @@ class GraphRecall:
             gate=self._gate_value(decision),
             cypher=generated.cypher if generated is not None else None,
         )
-
-    def _generation_allowed(self, decision: GateDecision) -> bool:
-        """判断这一题是否允许生成式查询。
-
-        门槛开（2）时被拦就不生成；影子（1）与关（0）都照生成，结论只写进 meta。
-
-        Args:
-            decision: 资格判定结果。
-
-        Returns:
-            True 表示可以调用生成。
-        """
-        if self._gate_mode == 2 and not decision.allowed:
-            logger.info("graph gate blocked before generation: %s", decision.reason)
-            return False
-        return True
 
     def _resume_from_history(
         self, history: Sequence[tuple[str, str]]
@@ -395,6 +377,19 @@ class GraphRecall:
             一句中文结论。
         """
         joined = "、".join(names)
+        # 交集题：语句里写了两个以上的实体名，句式要能把「同时满足」说出来，
+        # 否则答案会变成「症状『腹痛』相关的疾病」，把第二条件整个丢掉
+        terms = _literal_terms(cypher)
+        if len(terms) >= 2:
+            conditions = "」「".join(terms[:3])
+            # 结果就是问句里那几个实体本身：语句成立，但图谱没有可比较的属性，
+            # 照实说，别把它包装成「查到了两个病」
+            if set(names) <= set(terms):
+                return (
+                    f"图谱里没有可用于比较「{conditions}」的属性，"
+                    f"只能确认这几个实体本身：{joined}。"
+                )
+            return f"同时满足「{conditions}」的疾病：{joined}。"
         try:
             intent = Intent(intent_value)
         except ValueError:
@@ -413,13 +408,13 @@ class GraphRecall:
             decision: 资格判定结果。
 
         Returns:
-            放行原因、拦截原因，或影子模式下的 `shadow:原因`；关掉门槛时为 None。
+            判定原因；影子模式下带 `shadow:` 前缀；关掉门槛时为 None。
         """
-        if decision.allowed:
-            return decision.reason
+        if self._gate_mode == 0:
+            return None
         if self._gate_mode == 1:
             return f"shadow:{decision.reason}"
-        return decision.reason if self._gate_mode == 2 else None
+        return decision.reason
 
     def _template_recall(
         self,
@@ -687,12 +682,12 @@ class GraphRecall:
         换一种问法，比让程序替它重试更有效。
 
         `verify_anchor=True` 时做锚定校验（R3）：结果必须沿一跳连回 `name`，
-        连不上就丢弃并置 `gate=result_not_anchored`——agent 无法预判「该不该生成」，
+        连不上就丢弃并置 `gate=unanchored`——agent 无法预判「该不该生成」，
         但可以拒绝「生成得不对」的结果。
 
         Args:
             question: 要查询的自然语言问题。
-            name: 实体标准名，注入为 `$name`。
+            name: 实体标准名，仅用于锚定校验（生成器自己从问句里取实体名）。
             verify_anchor: 是否要求结果挂在 `name` 上（agent 工具传 True）。
 
         Returns:
@@ -704,9 +699,7 @@ class GraphRecall:
             LLMUnavailableError: 模型不可用。
         """
         started = time.perf_counter()
-        result, _ = self._generate_and_execute(
-            question, [name] if name else [], None, self._schema(None)
-        )
+        result, _ = self._generate_and_execute(question, None, self._schema(None))
         timings = {"graph": _ms(started)}
         names = _names(result)
         if not names:
@@ -726,7 +719,7 @@ class GraphRecall:
                     timings=timings,
                     status=AnswerStatus.INSUFFICIENT,
                     path="nl2cypher",
-                    gate=REASON_RESULT_NOT_ANCHORED,
+                    gate=REASON_UNANCHORED,
                 )
         return RecallResult(
             text="、".join(names),
@@ -824,31 +817,21 @@ class GraphRecall:
         schema = self._schema(notes)
         started = time.perf_counter()
         last_error: str | None = None
-        last_exc: DomainError | None = None
 
         for _attempt in range(1 + self._max_retry):
             try:
-                result, query = self._generate_and_execute(
-                    ctx.text, entity_names, last_error, schema, len(decision.anchors)
-                )
+                result, query = self._generate_and_execute(ctx.text, last_error, schema)
             except GraphUnavailableError as exc:
                 logger.warning("nl2cypher execution failed: %s", exc.detail)
                 return self._failed(timings, "知识图谱查询失败")
             except (InvalidQueryError, LLMUnavailableError) as exc:
                 last_error = exc.detail or exc.user_message
-                last_exc = exc
                 logger.info("nl2cypher attempt rejected: %s", last_error)
                 continue
 
             timings["graph"] = _ms(started)
-            # 影子模式下被拦的问题仍然执行，只是把结论写进 gate，供灰度期统计。
-            # 判定原因优先于锚定结果：先回答「该不该生成」，再回答「生成得对不对」。
-            if decision.allowed:
-                gate_value: str | None = decision.reason
-            elif self._gate_mode == 1:
-                gate_value = f"shadow:{decision.reason}"
-            else:
-                gate_value = None
+            # 判定结论只用于解释：它回答「这题本来在图谱范围内吗」，不决定结果去留
+            gate_value = self._gate_value(decision)
             if result.empty:
                 return RecallResult(
                     text=INSUFFICIENT_TEXT,
@@ -868,23 +851,12 @@ class GraphRecall:
                 # 0 毫秒也是有意义的观测值：阶段耗时里保留这一项
                 timings["verify"] = _ms(verify_started)
                 if not anchored:
-                    if self._gate_mode == 2:
-                        logger.info("graph gate rejected unanchored result")
-                        notes.append("自动生成的查询结果没有挂在实体上，已丢弃")
-                        return RecallResult(
-                            text=ANCHOR_FAILED_TEXT,
-                            timings=timings,
-                            notes=tuple(notes),
-                            status=AnswerStatus.INSUFFICIENT,
-                            intent=intent_value,
-                            path="nl2cypher",
-                            gate=REASON_RESULT_NOT_ANCHORED,
-                            cypher=_clip(query.cypher),
-                        )
-                    # 影子模式：只有「本来就该放行」的问题才记成锚定失败，
-                    # 否则会把「该不该生成」的结论盖掉，灰度统计就失真了
-                    if decision.allowed:
-                        gate_value = f"shadow:{REASON_RESULT_NOT_ANCHORED}"
+                    # 探针是「标记可疑」，不是「一票否决」：链接器本身会错（把
+                    # 「糖尿病和高血压」并成一个病名），一票否决等于把它的错误
+                    # 再放大一次。硬拦截留给 EXPLAIN 与 V7/V8。
+                    logger.info("generated result is not anchored: %s", name)
+                    notes.append(UNANCHORED_NOTE)
+                    gate_value = REASON_UNANCHORED
             notes.append("该问题由自动生成的图谱查询回答")
             # 取数顶到上限时另跑一次抬高 LIMIT 的同一语句，拿到精确总数：
             # 生成的查询是模型写的，没法像模板那样改成 count(...)，只能重跑。
@@ -920,18 +892,6 @@ class GraphRecall:
             )
 
         timings["graph"] = _ms(started)
-        if isinstance(last_exc, ShapeRejectedError):
-            # 形状不对是多实体题特有的失败：说清「比较题答不了」，别让它伪装成
-            # 「未能构造查询」
-            return RecallResult(
-                text=SHAPE_REJECTED_TEXT,
-                timings=timings,
-                notes=tuple(notes),
-                status=AnswerStatus.INSUFFICIENT,
-                intent=intent_value,
-                path="nl2cypher",
-                gate=REASON_SHAPE_REJECTED,
-            )
         return RecallResult(
             text=NL2CYPHER_FAILED_TEXT,
             timings=timings,
@@ -939,27 +899,21 @@ class GraphRecall:
             status=AnswerStatus.INSUFFICIENT,
             intent=intent_value,
             path="nl2cypher",
-            gate=decision.reason
-            if decision.allowed
-            else (f"shadow:{decision.reason}" if self._gate_mode == 1 else None),
+            gate=self._gate_value(decision),
         )
 
     def _generate_and_execute(
         self,
         question: str,
-        entity_names: Sequence[str],
         hint: str | None,
         schema: GraphSchema,
-        anchor_count: int = 0,
     ) -> tuple[GraphResult, GraphQuery]:
-        """生成 → 结构校验 → 形状校验 → 预演 → 执行（唯一的生成式查询实现）。
+        """生成 → 结构校验 → 预演 → 执行（唯一的生成式查询实现）。
 
         Args:
             question: 用户问题。
-            entity_names: 本轮链接到的实体名，注入为 `$name1…$nameK`。
             hint: 上次失败的报错原文，用于修正重试。
             schema: 结构白名单。
-            anchor_count: 锚点数；≥2 时额外做形状校验（V10）。
 
         Returns:
             (查询结果, 实际执行的查询)，后者供前端折叠回显与截断探测复用。
@@ -967,27 +921,28 @@ class GraphRecall:
         Raises:
             LLMUnavailableError: 未注入生成器或模型不可用。
             InvalidQueryError: 生成结果未通过校验。
-            ShapeRejectedError: 多实体没有连到同一个变量。
             GraphUnavailableError: 图谱不可用。
         """
         if self._planner is None:
             raise LLMUnavailableError("未注入 NL2Cypher 生成器")
-        query = self._planner.generate(question, names=entity_names, hint=hint)
+        query = self._planner.generate(question, hint=hint)
         verify_schema(query.cypher, schema)
-        verify_anchor_shape(query.cypher, anchor_count)
         if self._inspector is not None:
             self._inspector.explain(query)
         return self._graph.execute(query), query
 
     def _anchored(self, anchors: Sequence[Entity], names: Sequence[str]) -> bool:
-        """校验结果是否挂在每个锚点上（R3）。
+        """校验结果有没有挂在锚点上（R3）。
+
+        任一锚点通过即算通过：结果只取前 30 条，是抽样不是全量，要求「每个锚点都
+        出现在这 30 条里」会把正确查询判成未锚定（交集题尤其明显）。
 
         Args:
             anchors: 锚点实体；为空说明没有可校验的基准。
             names: 生成查询返回的名称列表。
 
         Returns:
-            True 表示每个锚点都至少连上一个结果；查询失败按未锚定处理。
+            True 表示至少一个锚点连上了结果；查询失败按未锚定处理。
         """
         if not anchors or not names:
             return False
@@ -996,11 +951,11 @@ class GraphRecall:
                 result = self._graph.execute(build_anchor_probe(anchor, names))
             except (GraphUnavailableError, DomainError):
                 logger.warning("anchor probe failed: %s", anchor.name)
-                return False
+                continue
             hit = result.rows[0].get("hit") if result.rows else 0
-            if not hit:
-                return False
-        return True
+            if hit:
+                return True
+        return False
 
     def _anchored_by_name(self, name: str, names: Sequence[str]) -> bool:
         """只知道实体名、不知道标签时的锚定校验（agent 的生成工具用）。
@@ -1075,6 +1030,37 @@ def _clip(cypher: str, limit: int = CYPHER_ECHO_LIMIT) -> str:
     """
     text = " ".join(cypher.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+_LITERAL_TERM = re.compile(r"\{\s*name\s*:\s*['\"]([^'\"]+)['\"]")
+_LITERAL_EQ = re.compile(r"\.name\s*=\s*['\"]([^'\"]+)['\"]")
+_LITERAL_IN = re.compile(r"\.name\s+IN\s*\[([^\]]*)\]", re.IGNORECASE)
+_QUOTED = re.compile(r"['\"]([^'\"]+)['\"]")
+
+
+def _literal_terms(cypher: str) -> list[str]:
+    """从生成的语句里取出写死的实体名，按首次出现排序去重。
+
+    用途只有一个：让交集题的结论句子能说出「同时满足哪几个条件」。生成器现在
+    直接写字面量，所以这里读的是语句本身，不依赖链接器——链接器在连词句上本来
+    就给不全。
+
+    Args:
+        cypher: 实际执行的生成式查询。
+
+    Returns:
+        实体名字面量列表；没有字面量时为空。
+    """
+    found: list[str] = []
+    for pattern in (_LITERAL_TERM, _LITERAL_EQ):
+        for value in pattern.findall(cypher):
+            if value not in found:
+                found.append(value)
+    for group in _LITERAL_IN.findall(cypher):
+        for value in _QUOTED.findall(group):
+            if value not in found:
+                found.append(value)
+    return found
 
 
 def _names(result: GraphResult) -> list[str]:

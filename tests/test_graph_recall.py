@@ -248,9 +248,35 @@ def test_gate_override_reaches_every_executor_sharing_the_recall():
     blocked = hybrid_mode.collect(ctx("高血压有什么症状"))
     assert blocked.gate == "no_graph_intent"
     assert blocked.path == "none"
-    assert planner.calls == 0  # 拦在生成之前，没有多付一次模型调用
+    # 2026-12 起门禁后置：判定不再省下这次模型调用（代价换的是比较题能答）
+    assert planner.calls == 1
 
 
 def test_executor_without_recall_raises_clear_error():
     with pytest.raises(ValueError):
         GraphExecutor(llm=None)
+
+# --- 字面量生成后的组句 ---
+
+
+def test_intersection_sentence_names_both_conditions():
+    recall = make_recall(ScriptedGraph([HIT]))
+    cypher = (
+        "MATCH (d:Disease)-[:has_symptom]->(s1:Symptom {name:'腹痛'}), "
+        "(d)-[:has_symptom]->(s2:Symptom {name:'发烧'}) "
+        "RETURN DISTINCT d.name AS name LIMIT 30"
+    )
+    text = recall._phrased_text("SYMPTOM_DISEASE", "腹痛", ["急性胃肠炎", "细菌性痢疾"], cypher)
+    # 句式必须把两个条件都说出来，否则第二条件会被「症状『腹痛』相关」吞掉
+    assert "同时满足" in text
+    assert "腹痛" in text and "发烧" in text
+
+
+def test_comparison_without_property_says_so():
+    recall = make_recall(ScriptedGraph([HIT]))
+    cypher = (
+        "MATCH (d:Disease) WHERE d.name IN ['糖尿病','高血压'] RETURN d.name AS name LIMIT 30"
+    )
+    text = recall._phrased_text("OPEN_QUESTION", "糖尿病", ["糖尿病", "高血压"], cypher)
+    # 结果就是实体本身：说明图谱没有可比较的属性，别包装成「查到了」
+    assert "没有可用于比较" in text
