@@ -250,4 +250,12 @@ export const ROUTE_LABELS: Record<RouteKind, string> = {
 }
 
 /** 阶段耗时条的顺序固定，与契约 2.6 一致。 */
-export const TIMING_ORDER = ['link', 'graph', 'retrieve', 'compose', 'agent'] as const
+export const TIMING_ORDER = [
+  'link',
+  'graph',
+  'retrieve',
+  'generate',
+  'guard',
+  'compose',
+  'agent',
+] as const
