@@ -70,6 +70,7 @@ def make_box(graph=None, retriever=None, planner=None, inspector=None) -> ToolBo
 
 def test_specs_expose_four_tools():
     names = [spec["function"]["name"] for spec in TOOL_SPECS]
+    # 2026-12-04 试过删 drug_producer，A/B 退化，已恢复（见 tools.py 模块 docstring）
     assert names == ["graph_template", "nl2cypher", "doc_search", "drug_producer"]
 
 
@@ -93,10 +94,37 @@ def test_graph_template_requires_entity():
 
 
 def test_graph_template_empty_result_is_not_error():
-    box = make_box(graph=FakeGraph(rows=(), columns=("name",)))
+    # 实体在图谱里（存在性探测能查到），但这条关系没有数据 → 这是「空结果」不是「错」
+    class KnownEntityGraph(FakeGraph):
+        def execute(self, query):
+            if "RETURN 1 AS hit" in query.cypher:
+                return GraphResult(rows=({"hit": 1},), columns=("hit",))
+            return GraphResult(rows=(), columns=("name",))
+
+    box = make_box(graph=KnownEntityGraph(rows=(), columns=("name",)))
     outcome = box.call("graph_template", {"intent": "DISEASE_SYMPTOM", "entity": "高血压"})
     assert outcome.ok is True
     assert outcome.note == "empty"
+
+
+def test_graph_template_unknown_entity_is_actionable():
+    # 实体本身不在图谱里：告诉模型「换名称或换工具」，而不是一句冷冰冰的「没有数据」
+    box = make_box(graph=FakeGraph(rows=(), columns=("name",)))
+    outcome = box.call("graph_template", {"intent": "DISEASE_SYMPTOM", "entity": "黄连"})
+    assert outcome.ok is False
+    assert outcome.note == "entity_not_found"
+    assert "黄连" in outcome.text
+    assert "doc_search" in outcome.text
+
+
+def test_nl2cypher_rejects_unknown_entity_before_generating():
+    # 不在册的实体不该走到「生成 Cypher 再被校验拒」那条路：连生成器都不该被调用
+    planner = StubPlanner(GraphQuery(cypher="MATCH (n) RETURN n.name AS name", params={}))
+    box = make_box(graph=FakeGraph(rows=(), columns=("name",)), planner=planner)
+    outcome = box.call("nl2cypher", {"question": "黄连有什么功效", "entity": "黄连"})
+    assert outcome.ok is False
+    assert outcome.note == "entity_not_found"
+    assert planner.calls == 0
 
 
 def test_doc_search_formats_numbered_snippets():
@@ -118,6 +146,13 @@ def test_doc_search_empty_hits():
     outcome = box.call("doc_search", {"query": "不存在的问题"})
     assert outcome.ok is True
     assert outcome.note == "empty"
+
+
+def test_removed_tool_is_reported_as_unknown():
+    # 传一个不存在的工具名，要拿到明确提示而不是异常
+    outcome = make_box().call("does_not_exist", {})
+    assert outcome.ok is False
+    assert outcome.note == "unknown_tool"
 
 
 def test_drug_producer_returns_names():

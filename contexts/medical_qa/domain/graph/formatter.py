@@ -27,7 +27,7 @@ from contexts.medical_qa.domain.model import (
     Route,
 )
 
-MAX_ITEMS = 30
+MAX_ITEMS = 12
 MAX_PROPERTY_CHARS = 700
 
 

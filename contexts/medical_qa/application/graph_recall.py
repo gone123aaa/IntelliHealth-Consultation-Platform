@@ -39,7 +39,7 @@ from contexts.medical_qa.domain.errors import (
     LLMUnavailableError,
 )
 from contexts.medical_qa.domain.graph.cypher import build_count, build_query
-from contexts.medical_qa.domain.graph.formatter import format_answer, relation_sentence
+from contexts.medical_qa.domain.graph.formatter import MAX_ITEMS, format_answer, relation_sentence
 from contexts.medical_qa.domain.graph.gate import (
     REASON_UNANCHORED,
     GateDecision,
@@ -905,22 +905,24 @@ class GraphRecall:
             # 上限以语句里实际写的那一个为准（模型常自己写 LIMIT 20）。
             capped = effective_limit(query.cypher) or self._limit
             total = self._probe_total(query) if len(names) >= capped else None
-            truncated = total if total is not None and total > len(names) else None
+            total_count = total if total is not None and total > len(names) else len(names)
+            # 展示上限与模板路径共用 MAX_ITEMS（12）：长列表塞进正文只会淹掉结论
+            shown = list(names[:MAX_ITEMS])
             text = self._phrased_text(
                 intent_value,
                 name,
-                names,
+                shown,
                 query.cypher,
-                count=None if truncated is not None else len(names),
+                count=None if total_count > len(shown) else len(shown),
             )
-            if truncated is not None:
+            if total_count > len(shown):
                 text = (
                     f"{text.rstrip('。')}"
-                    f"（图谱里共 {truncated} 种，这里列出前 {len(names)} 种）。"
+                    f"（图谱里共 {total_count} 种，这里列出前 {len(shown)} 种）。"
                 )
             detail = "自动生成的图谱查询"
-            if truncated is not None:
-                detail = f"自动生成的图谱查询（共 {truncated} 种）"
+            if total_count > len(shown):
+                detail = f"自动生成的图谱查询（共 {total_count} 种）"
             return RecallResult(
                 text=text,
                 evidence=(
@@ -1128,19 +1130,30 @@ def _literal_terms(cypher: str) -> list[str]:
 
 
 def _names(result: GraphResult) -> list[str]:
-    """抽取结果里的名称列（`name` 优先，兼容 `title`）。
+    """抽取结果里的名称列（`name` 优先，兼容 `title`），并去重。
+
+    去重是必须的：模板查询自己带 `RETURN DISTINCT`，但**生成式查询是模型写的**，
+    它经常不带 DISTINCT，于是同一个药名会连着出现好几次（2026-12-04 实测：
+    「穿心莲片」重复 5 次，30 条里有效信息不到 10 条）。保持首次出现的顺序。
 
     Args:
         result: 图谱查询结果。
 
     Returns:
-        名称列表，跳过空值。
+        去重后的名称列表，跳过空值。
     """
-    return [
-        str(row.get("name") or row.get("title"))
-        for row in result.rows
-        if row.get("name") or row.get("title")
-    ]
+    seen: set[str] = set()
+    names: list[str] = []
+    for row in result.rows:
+        value = row.get("name") or row.get("title")
+        if not value:
+            continue
+        text = str(value)
+        if text in seen:
+            continue
+        seen.add(text)
+        names.append(text)
+    return names
 
 
 def _ms(started: float) -> int:

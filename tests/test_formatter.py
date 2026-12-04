@@ -32,19 +32,19 @@ def test_empty_result_is_insufficient_not_fabricated():
 
 
 def test_list_at_limit_is_printed_in_full():
-    # 取数上限 30 = 展示上限：取多少列多少，不再「显示 15 条、说等 20 项」
+    # 展示上限 12（2026-12-04 从 30 降下来）：取多少列多少，不再「显示 12 条、说等 13 项」
     answer = format_answer(
-        Intent.DISEASE_SYMPTOM, disease(), rows(*[f"症状{i}" for i in range(30)])
+        Intent.DISEASE_SYMPTOM, disease(), rows(*[f"症状{i}" for i in range(12)])
     )
     assert "等" not in answer.text
-    assert answer.text.count("、") == 29
+    assert answer.text.count("、") == 11
 
 
 def test_list_beyond_limit_is_marked():
     answer = format_answer(
-        Intent.DISEASE_SYMPTOM, disease(), rows(*[f"症状{i}" for i in range(31)])
+        Intent.DISEASE_SYMPTOM, disease(), rows(*[f"症状{i}" for i in range(13)])
     )
-    assert "等 31 项" in answer.text
+    assert "等 13 项" in answer.text
 
 
 def test_truncated_list_carries_real_total():

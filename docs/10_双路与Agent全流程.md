@@ -294,22 +294,38 @@ agent 的「没找到」状态修正，数字需要重跑后刷新）：
 
 按发现顺序，都是**现在的真实行为**，不是 bug 清单的残余：
 
-1. `drug_producer` 绕过 `GraphRecall`，直接 `graph.execute()`（`tools.py:357`）。
+1. `drug_producer` 绕过 `GraphRecall`，直接 `graph.execute()`（`tools.py` 的 `_drug_producer`）。
    于是它不经 schema 白名单与 `explain`，与另外两个图谱工具不是同一条路。
 2. `MAX_DOCS = 4` 定义在 `agent.py:61` 但**全文件没被引用**；DAG 的文献条数实际由 `settings.final_topk`（6）决定。
-3. 提示词写「最多调用 4 次工具」，配置默认 6（`agent_executor.py:50` vs `config.py:112`）。
-4. 预算耗尽时那几次工具调用**不进 trace**，但 `call_id` 是用 `len(trace)` 拼的，跨轮可能重号（`agent_executor.py:285-290`）。
-5. 同一句兜底说明有两种措辞：「本次**未能**完成回答依据核对」与「本次**未**完成回答依据核对」，
+3. 预算耗尽时那几次工具调用**不进 trace**，但 `call_id` 是用 `len(trace)` 拼的，跨轮可能重号（`agent_executor.py:285-290`）。
+4. 同一句兜底说明有两种措辞：「本次**未能**完成回答依据核对」与「本次**未**完成回答依据核对」，
    分别来自执行器与护栏（`hybrid_executor.py:278` vs `fact_guardrail.py:71`）。
-6. 文献摘录三套截断：hybrid 240 字、hybrid 降级留前 2 条、DAG 降级留前 3 条再截 120 字、`doc_search` 180 字。
-7. `GraphExecutor` 的 `limit`/`max_hops`/`max_retry`/`gate_mode` 在传入现成 `recall` 时**全部不生效**
+5. 文献摘录三套截断：hybrid 240 字、hybrid 降级留前 2 条、DAG 降级留前 3 条再截 120 字、`doc_search` 180 字。
+6. `GraphExecutor` 的 `limit`/`max_hops`/`max_retry`/`gate_mode` 在传入现成 `recall` 时**全部不生效**
    （只用于自建召回的分支，`graph_executor.py:105-119`），而容器两处都传了现成实例。
-8. 工具 schema 的默认值描述与实际不符：`graph_template.limit` 写「默认 20」，实际 30（`settings.graph_topk`）；
+7. 工具 schema 的默认值描述与实际不符：`graph_template.limit` 写「默认 20」，实际 30（`settings.graph_topk`）；
    `doc_search.top_k` 写「默认 4」，DAG 那条路却用 6。
-9. `timings` 键集不稳定：hybrid 的 `retrieve` 无条件写入（含 0），`compose` 只在 >0 时写入；
+8. `timings` 键集不稳定：hybrid 的 `retrieve` 无条件写入（含 0），`compose` 只在 >0 时写入；
    早失败时可能只剩 `retrieve` 一个键。
-10. `hybrid_executor.py:53` 的 `INSUFFICIENT_TEXT` 与 `graph_recall.py:73` 的同名常量**文案不同**，hybrid 没有复用后者。
-11. `graph_recall.py:592-601` 的 `page_saved` 里有一段参数恢复代码被写了两次，后一次直接覆盖前一次。
+9. `hybrid_executor.py` 的 `INSUFFICIENT_TEXT` 与 `graph_recall.py:73` 的同名常量**文案不同**，hybrid 没有复用后者。
+10. `graph_recall.py:592-601` 的 `page_saved` 里有一段参数恢复代码被写了两次，后一次直接覆盖前一次。
+
+### 5.1 2026-12-04 删 `drug_producer` 的 A/B 记录（已回退）
+
+动机：它与 `graph_template(intent=DRUG_PRODUCER)` 是同一条查询（`DRUG_PRODUCER` 本来就在意图枚举里），
+留着会让模型在两个工具之间反复试。
+
+做法：先跑 8 题多跳抽查（`scripts/agent_multihop.py`）作为基线，再删掉工具跑同一批。
+
+| | m01「感冒吃什么药？这些药分别属于哪个厂家生产的？」 | m02「阿莫西林胶囊能治哪些病，是哪个厂家生产的」 |
+| --- | --- | --- |
+| 四个工具（基线） | 5.6 s，`graph_template → drug_producer ×3`，3 组真实厂家 | 3.6 s，说「未查到厂家」 |
+| 三个工具（删掉后） | **16.1 s**，`graph_template → nl2cypher → nl2cypher(失败) → graph_template ×3`，两次预算耗尽，答案退化成「根据检索到的信息：感冒、感冒灵颗粒…」 | 2.3 s，列出约 20 家厂商 |
+| 四个工具（恢复后） | 4.9 s，`graph_template → drug_producer ×5`，5 组真实厂家 | 2.5 s，列出约 20 家厂商 |
+
+结论：**删了会让关键题退化，已恢复**。恢复后 m02 也变好了——原因是这一轮模型把药名传对了，
+不是删/恢复带来的，说明单次抽样有波动，所以判据用的是「同一批题、同一脚本、两次跑对比」。
+
 
 ---
 
@@ -322,6 +338,10 @@ python scripts\ask.py "头痛可能是哪些疾病" --mode agent --show-evidence
 
 # 整套评测（要先停服：Milvus Lite 单进程锁）
 python scripts\eval_modes.py --modes hybrid agent
+
+# 多跳工具链抽查（服务开着即可）：问题 → 工具链 → 答案摘要
+python scripts\agent_multihop.py
+python scripts\agent_multihop.py --mode hybrid --out var/multihop_hybrid.md
 ```
 
 测试对应关系：
@@ -331,7 +351,38 @@ python scripts\eval_modes.py --modes hybrid agent
 | `tests/test_hybrid_executor.py` | 两段证据、route 真值表、检索 query 扩展、护栏拦截后只回事实 |
 | `tests/test_agent_executor.py` | 工具循环、预算、trace、`gate`、回退条件 |
 | `tests/test_agent.py` | DAG 跳序、证据合并、两段全空 → `insufficient` |
-| `tests/test_tools.py` | 四个工具的入参、错误处理、未锚定结果 |
+| `tests/test_tools.py` | 四个工具的入参、错误处理、实体不在册、未锚定结果 |
 | `tests/test_graph_executor.py` | 图谱段（hybrid 的输入）的召回与摘要 |
+
+---
+
+## 7. 列表、顺序与文案的统一规则
+
+这几条是 2026-12-04 定的，跨 hybrid / agent 都适用：
+
+| 规则 | 为什么 |
+| --- | --- |
+| 名称列表先**去重**再截断，顺序保持首次出现 | 生成式 Cypher 常不带 `DISTINCT`，实测「穿心莲片」连出 5 次，30 条里有效信息不到 10 条 |
+| 展示上限 **12** 条，超出写「共 N 种，这里列出前 12 种」 | 长列表塞进正文会淹掉结论；但总数要留着，否则「只列 12 条」会被读成「只有 12 条」 |
+| 列表**顺序无语义** | 模板查询是 `RETURN DISTINCT name`（无 `ORDER BY`），顺序来自图谱存储；`Drug` 只有 `name` 一个属性，没有频次/常见度，任何排序都是假承诺 |
+| 「什么都没检索到」时追一句**资料范围** | 用户得知道为什么没有：本平台是中文医学期刊文献（临床研究／指南解读／基础实验），不含药品说明书、中药方剂与药典 |
+| 实体不在册单独回执 | 「图谱里没有「黄连」」和「有这个实体但没有这条关系」该采取的动作完全不同：换名称 vs 换意图 |
+
+## 8. 附录：多跳抽查结果（2026-12-04，四个工具）
+
+`scripts/agent_multihop.py` 打 `http://127.0.0.1:8000`，8 题，`mode=agent`：
+
+| # | 类型 | 工具链 | 耗时 | 结果 |
+| --- | --- | --- | --- | --- |
+| m01 | 图谱内多跳 | `graph_template → drug_producer ×5` | 4.9 s | 列出用药 + 5 组真实厂家 |
+| m02 | 图谱内多跳 | `graph_template → drug_producer` | 2.5 s | 30 个适应症 + 约 20 家厂商 |
+| m03 | 跨工具 | `doc_search → graph_template` | — | 两路都没有，如实说没有 |
+| m04 | 跨工具 | `graph_template → doc_search` | — | 忌口来自图谱，理由来自文献 |
+| m05 | 纯生成式 | `doc_search → nl2cypher` | — | 生成式未锚定时退回文献 |
+| m06 | 失败回退 | `doc_search(空) → graph_template(空) → nl2cypher` | — | 实体不在册时如实说没有，并说明资料范围 |
+| m07 | 无数据比较 | `doc_search → graph_template` | — | 说「无法比较」，不编一个“副作用最小” |
+| m08 | 两跳 | `graph_template → drug_producer ×N` | — | 第二跳稳定 |
+
+报告落在 `var/agent_multihop.md`；同一脚本换 `--mode hybrid` 可以看双路的工具链为空、只有 `route`。
 
 全文的关键数字与行为都带 `文件:行号`；行号对不上时以代码为准。

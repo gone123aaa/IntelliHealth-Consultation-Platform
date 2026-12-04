@@ -403,7 +403,13 @@ class MultiHopAgent:
             for i, hit in enumerate(documents, start=1)
         )
         if not fact_lines and not doc_lines:
-            return "现有资料中没有找到与该问题直接相关的内容。", False, False
+            return (
+                "现有资料中没有找到与该问题直接相关的内容。"
+                "本平台的资料是中文医学期刊文献（临床研究、指南解读与基础实验研究），"
+                "不含药品说明书、中药方剂与药典资料。",
+                False,
+                False,
+            )
 
         degraded = False
         llm_ready = self._llm is not None and getattr(self._llm, "available", False)

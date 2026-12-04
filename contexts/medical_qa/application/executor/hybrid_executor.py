@@ -50,7 +50,11 @@ from contexts.medical_qa.domain.strategy.fusion import (
 
 logger = logging.getLogger(__name__)
 
-INSUFFICIENT_TEXT = "图谱与文献都没有找到与该问题直接相关的内容。"
+INSUFFICIENT_TEXT = (
+    "图谱与文献都没有找到与该问题直接相关的内容。"
+    "本平台的资料是中文医学期刊文献（临床研究、指南解读与基础实验研究），"
+    "不含药品说明书、中药方剂与药典资料。"
+)
 BOTH_DOWN_TEXT = "知识图谱与资料检索暂时都不可用，请稍后再试。"
 
 

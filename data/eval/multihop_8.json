@@ -1,0 +1,58 @@
+[
+  {
+    "id": "m01",
+    "kind": "图谱内多跳",
+    "question": "感冒吃什么药？这些药分别属于哪个厂家生产的？",
+    "expect_chain": "graph_template → (药品→厂商) 若干次",
+    "note": "第二跳的实体来自第一跳结果"
+  },
+  {
+    "id": "m02",
+    "kind": "图谱内多跳",
+    "question": "阿莫西林胶囊能治哪些病，是哪个厂家生产的",
+    "expect_chain": "graph_template(DRUG_DISEASE) → 厂商",
+    "note": "先反向查病，再查厂商"
+  },
+  {
+    "id": "m03",
+    "kind": "跨工具",
+    "question": "高血压患者能喝咖啡吗",
+    "expect_chain": "doc_search → graph_template(忌口)",
+    "note": "文献与图谱都没有，应如实说没有"
+  },
+  {
+    "id": "m04",
+    "kind": "跨工具",
+    "question": "糖尿病不能吃什么",
+    "expect_chain": "graph_template(忌口) → doc_search",
+    "note": "图谱先给忌口，文献补理由"
+  },
+  {
+    "id": "m05",
+    "kind": "纯生成式",
+    "question": "高盐饮食有什么危害",
+    "expect_chain": "doc_search → nl2cypher / graph_template",
+    "note": "预定义关系可能覆盖不到，看是否用生成式"
+  },
+  {
+    "id": "m06",
+    "kind": "失败回退",
+    "question": "黄连有什么功效",
+    "expect_chain": "doc_search(空) → 图谱(空) → 应停在如实回答",
+    "note": "语料与图谱都没有中药，正确答案是「没有」"
+  },
+  {
+    "id": "m07",
+    "kind": "无数据比较",
+    "question": "治疗高血压的药里，哪种副作用最小？",
+    "expect_chain": "doc_search + graph_template(用药)",
+    "note": "图谱没有副作用字段，应说无法比较而不是编一个"
+  },
+  {
+    "id": "m08",
+    "kind": "两跳",
+    "question": "高血压吃什么药，哪个厂家生产",
+    "expect_chain": "graph_template(用药) → 厂商若干次",
+    "note": "g10 的同型题，验收第二跳稳定性"
+  }
+]

@@ -11,9 +11,14 @@
 - 常量：TOOL_SPECS。
 - 类：ToolBox。
 
-工具与图谱/文献能力一一对应：`graph_template`（模板）、`nl2cypher`（兜底）、
-`doc_search`（文献）、`drug_producer`（多跳）。它们**共用** graph 模式同一套
-只读校验与结构白名单，不另开通道。
+工具与图谱/文献能力一一对应：`graph_template`（模板）、`nl2cypher`（生成式兜底）、
+`doc_search`（文献）、`drug_producer`（药品→厂商）。三者共用 graph 模式同一套只读校验
+与结构白名单；`drug_producer` 是唯一的例外（它直接 `graph.execute`，见 docs/10 §5）。
+
+2026-12-04 试过删掉 `drug_producer`（它与 `graph_template(intent=DRUG_PRODUCER)` 是同一条
+查询），A/B 结果是不该删：8 题多跳抽查里「感冒 + 厂家」那题退化成
+`graph_template → nl2cypher → nl2cypher(失败) → graph_template ×3`，两次预算耗尽、
+答案退化成一句摘要；保留它时同样一题 5.6 秒给出三组真实厂家。所以恢复。
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from contexts.medical_qa.domain.model import (
     EntityLabel,
     Evidence,
     EvidenceKind,
+    GraphQuery,
 )
 from contexts.medical_qa.domain.ports import GraphPort
 
@@ -142,7 +148,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "drug_producer",
-            "description": "查询某个药品的生产厂商。仅在用户明确问到厂家/生产商时使用。",
+            "description": "查询某个药品的生产厂商。仅在用户明确问到厂家/生产商时使用；药名来自上一步的用药列表。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -156,14 +162,14 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
 
 
 class ToolBox:
-    """四个工具的实现集合。
+    """三个工具的实现集合。
 
     图谱类工具（`graph_template` / `nl2cypher`）不在本文件里另写一遍取数逻辑，
     而是调同一个 `GraphRecall`：与 graph / hybrid 共用一套只读校验、结构白名单
     与结果取名规则（docs/08 §4）。
 
     Attributes:
-        _graph: 图谱端口（`drug_producer` 用）。
+        _graph: 图谱端口（用于实体是否在册的快速校验）。
         _retriever: 文献检索器。
         _recall: 图谱召回链路（可为 None，此时两个图谱工具不可用）。
         _limit: 图谱查询行数上限。
@@ -258,6 +264,12 @@ class ToolBox:
             return ToolOutcome(text="错误：图谱查询能力不可用。", ok=False, note="no_recall")
         result = self._recall.template(intent, entity, limit)
         if result.empty:
+            if not self._entity_exists(entity_name):
+                return ToolOutcome(
+                    text=f"图谱里没有「{entity_name}」这个实体，可换用图谱里的相近名称，或改用 doc_search 查文献。",
+                    ok=False,
+                    note="entity_not_found",
+                )
             return ToolOutcome(
                 text=f"图谱中没有「{entity_name}」的{raw_intent}数据。",
                 ok=True,
@@ -291,7 +303,27 @@ class ToolBox:
                 note="missing_entity",
             )
 
-        result = self._recall.natural(question, entity_name, verify_anchor=True)
+        # 实体先查在不在册：不在册时「换问法」是徒劳的，得让模型换名称或换工具
+        if not self._entity_exists(entity_name):
+            return ToolOutcome(
+                text=f"图谱里没有「{entity_name}」这个实体。可换用图谱里的相近名称，或改用 doc_search 查文献。",
+                ok=False,
+                note="entity_not_found",
+            )
+        try:
+            result = self._recall.natural(question, entity_name, verify_anchor=True)
+        except DomainError as exc:
+            # 生成的查询被校验拒了（白名单/EXPLAIN）：说清原因，让模型换工具，
+            # 而不是拿改写过参数的同一句话反复试
+            logger.info("nl2cypher generated query rejected: %s", exc.code)
+            return ToolOutcome(
+                text=(
+                    f"生成的查询没通过校验（{exc.code}）：{exc.user_message} "
+                    "建议改用 graph_template 或 doc_search。"
+                ),
+                ok=False,
+                note=exc.code,
+            )
         if result.gate == REASON_UNANCHORED:
             return ToolOutcome(
                 text=f"查询结果没有挂在「{entity_name}」上，判定为不可信，已丢弃。"
@@ -344,6 +376,10 @@ class ToolBox:
     def _drug_producer(self, args: Mapping[str, Any]) -> ToolOutcome:
         """查询药品厂商。
 
+        这是唯一一个绕过 `GraphRecall` 的工具：它直接把 `DRUG_PRODUCER` 意图交给图谱端口。
+        单独留着它，是因为 A/B 实测里它是「药名 → 厂商」第二跳唯一稳定的入口
+        （见模块 docstring）。
+
         Args:
             args: 含 drug 的参数字典。
 
@@ -365,6 +401,30 @@ class ToolBox:
             ),
             path="template",
         )
+
+    def _entity_exists(self, name: str) -> bool:
+        """实体是否在图谱里（按 name 精确匹配）。
+
+        一次带 LIMIT 1 的查询；名字不在册时最该告诉模型的是「换名称」，
+        而不是让它拿着不存在的实体反复改写查询。
+
+        Args:
+            name: 实体标准名。
+
+        Returns:
+            True 表示图谱里存在该名字的节点；查询本身失败时按「存在」处理，
+            不因为校验把工具废掉。
+        """
+        if not name:
+            return False
+        query = GraphQuery(
+            cypher="MATCH (n {name: $name}) RETURN 1 AS hit LIMIT 1",
+            params={"name": name},
+        )
+        try:
+            return not self._graph.execute(query).empty
+        except DomainError:
+            return True
 
 
 def _subject_label(intent: Intent) -> EntityLabel:

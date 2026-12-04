@@ -105,20 +105,20 @@ def test_direct_answer_without_tools():
 
 
 def test_two_tool_calls_are_recorded_in_order():
+    # 药品→厂商现在是两次 graph_template（2026-12-04 删掉 drug_producer）
     turn = ToolTurn(
         content="",
         calls=(
             ToolRequest(name="graph_template", args={"intent": "DISEASE_DRUG", "entity": "高血压"}, call_id="c1"),
-            ToolRequest(name="drug_producer", args={"drug": "硝苯地平"}, call_id="c2"),
+            ToolRequest(name="graph_template", args={"intent": "DRUG_PRODUCER", "entity": "硝苯地平"}, call_id="c2"),
         ),
     )
     outcomes = {
-        "graph_template": ToolOutcome(text="硝苯地平", evidence=(GRAPH_EVIDENCE,)),
-        "drug_producer": ToolOutcome(text="某制药厂", evidence=(GRAPH_EVIDENCE,)),
+        "graph_template": ToolOutcome(text="某制药厂", evidence=(GRAPH_EVIDENCE,)),
     }
     executor = AgentExecutor(ScriptedToolLLM([turn, ANSWER_TURN]), StubToolBox(outcomes))
     answer = executor.run(ctx())
-    assert [call.tool for call in answer.trace] == ["graph_template", "drug_producer"]
+    assert [call.tool for call in answer.trace] == ["graph_template", "graph_template"]
     # 同名同类型证据去重
     assert len(answer.evidence) == 1
 
