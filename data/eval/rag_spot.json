@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "note": "rag 模式人工抽检题集：前 9 道沿用黄金集里期望文献的题，后 11 道按「生活方式 / 饮食 / 机制 / 预后」补，全部落在 rag 的承诺范围内（期望文献证据）。",
+  "items": [
+    { "id": "s01", "category": "生活方式", "question": "熬夜对血压有影响吗" },
+    { "id": "s02", "category": "生活方式", "question": "高血压患者能喝咖啡吗" },
+    { "id": "s03", "category": "生活方式", "question": "戒烟对血压有帮助吗" },
+    { "id": "s04", "category": "生活方式", "question": "高血压患者适合什么运动" },
+    { "id": "s05", "category": "饮食", "question": "高盐饮食有什么危害" },
+    { "id": "s06", "category": "饮食", "question": "糖尿病患者平时饮食要注意什么" },
+    { "id": "s07", "category": "饮食", "question": "肥胖会导致高血压吗" },
+    { "id": "s08", "category": "机制", "question": "高血压会遗传吗" },
+    { "id": "s09", "category": "机制", "question": "睡眠不足会影响血糖吗" },
+
+    { "id": "s10", "category": "生活方式", "question": "高血压患者睡眠质量差会有什么影响" },
+    { "id": "s11", "category": "生活方式", "question": "饮酒和血压升高的关系有多大" },
+    { "id": "s12", "category": "饮食", "question": "肥胖儿童的心血管代谢风险有哪些" },
+    { "id": "s13", "category": "饮食", "question": "糖尿病患者的能量需要怎么估算" },
+    { "id": "s14", "category": "饮食", "question": "高盐饮食是通过什么机制升高血压的" },
+    { "id": "s15", "category": "机制", "question": "H型高血压是什么意思" },
+    { "id": "s16", "category": "机制", "question": "酒精性心肌病是怎么形成的" },
+    { "id": "s17", "category": "机制", "question": "肠道菌群与肝癌治疗效果有关系吗" },
+    { "id": "s18", "category": "机制", "question": "糖尿病视网膜病变与细胞粘附分子有关吗" },
+    { "id": "s19", "category": "预后", "question": "围术期肌钙蛋白升高与心脏事件有关吗" },
+    { "id": "s20", "category": "预后", "question": "肥胖的高血压患者减重能降低风险吗" }
+  ]
+}
