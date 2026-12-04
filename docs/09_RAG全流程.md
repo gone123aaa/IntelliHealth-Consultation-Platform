@@ -29,37 +29,81 @@
 
 ---
 
-## 1. 一张图
+## 1. 两条流水线
+
+整条链路其实是两条**互不调用**的流水线，读法只有三条：
+
+1. **离线（§1.1）**：重建时跑一次（约 15 分钟），把 25 篇 PDF 变成两个**索引文件**。
+2. **在线（§1.2）**：每问一次跑一遍（秒级），拿问句去**读**离线建好的索引，再让模型写答案。
+3. **两者唯一的接口就是那两个索引文件**：离线写、在线读。所以改清洗和切块只影响重建，
+   不用动在线代码；反过来改提示词也不用重建索引。
+
+### 1.1 离线（重建时跑一次，约 15 分钟）
 
 ```
-离线（重建时跑一次）                                   在线（每次提问）
-
-data/大健康资料文档/*.pdf                              question
-   │ list_pdfs()                                        │ qa_service.answer(mode=rag)
-   ▼                                                    ▼
-pdf_loader.load_pdf()      pymupdf 逐页取文本        RagExecutor.run()
-   │ (页码, 文本)，空页丢弃                            │
-   ▼                                                    ▼
-chunker.build_chunks()     RagAnswerService.answer()
-   │ 句子聚合 500/80                                   │
-   ▼                                                    ▼
-BgeM3Embedder.embed_documents()                     HybridRetriever.retrieve()
-   │ 1024 维，normalize                                │ embed_query → Milvus.search(20)
-   ▼                                                    │ → 0.55 过滤 → 取 6
-MilvusVectorStore.upsert()                             │ （BM25 只在向量路抛错时兜底）
-   │ xinglin_chunks                                   ▼
-   ▼                                                build_user_prompt()
-Bm25Index.build()                                      │ [1]（来源，第x页）正文…
-   │ jieba + BM25Okapi                                 ▼
-   ▼                                                LLM.complete(temperature=0.2)
-var/bm25_index.json                                    │ 失败 → 原文摘录
-var/ingest_manifest.json                               ▼
-                                                    sanitize_citations() → [n] 清洗
-                                                       ▼
-                                                    FactGuardrail.check() → notes
-                                                       ▼
-                                                    Answer(text, evidence, timings)
+data/大健康资料文档/*.pdf
+   │ list_pdfs()：递归找出目录下所有 PDF，按路径排序
+   ▼
+pdf_loader.load_pdf()：pymupdf 按页抽文字，空页丢掉
+   │ 产出 [(页码, 文本), ...]
+   ▼
+chunker.build_chunks()：按句攒到 500 字切一块，相邻块重叠 80 字
+   │ 产出 791 条文本块
+   ▼
+BgeM3Embedder.embed_documents()：每块变成 1024 个数字（向量），并归一化
+   │ 产出 791 × 1024 的向量
+   ▼
+MilvusVectorStore.upsert()：向量写进集合 xinglin_chunks
+   │ 落到 var/milvus_corpus.db
+   ▼
+Bm25Index.build()：再用 jieba 分词 + BM25 建一份关键词索引（只做故障兜底）
+   │ 落到 var/bm25_index.json
+   ▼
+var/ingest_manifest.json：重建账本——多少篇、多少页、多少块、耗时、丢了什么
 ```
+
+一句话：**离线把「读不懂的 PDF」变成「能算相似度的两个索引」**，在线就不用再解析 PDF 了。
+
+### 1.2 在线（每次提问，秒级）
+
+```
+question：用户问句
+   │ POST /v1/chat {"mode":"rag","question":"…"} → qa_service.answer()
+   ▼
+qa_service.answer()：总入口，看 mode 决定交给哪个执行器
+   │ 选中 rag 这条
+   ▼
+RagExecutor.run()：只给答案补一个 mode 字段，不碰图谱（所以 Neo4j 挂了也能答）
+   │
+   ▼
+RagAnswerService.answer()：rag 的用例，负责「检索 → 生成 → 核查」三件事
+   │ 先检索
+   ▼
+HybridRetriever.retrieve()：问句也变成 1024 维向量，在 Milvus 里找最像的 20 块
+   │ 低于阈值 0.55 的丢掉，剩 6 块；BM25 只在向量路抛错时兜底
+   ▼
+build_user_prompt()：把 6 块拼成带编号的资料区 [1]…[6]，再附上问题和「必须标引用」的要求
+   │
+   ▼
+LLM.complete(temperature=0.2)：让模型只依据这 6 块写答案
+   │ 模型不可用或调用失败 → 直接摘录第 1 块原文（status=degraded）
+   ▼
+sanitize_citations()：删掉越界的 [n]（比如只给了 6 块却写了 [9]）
+   │
+   ▼
+FactGuardrail.check()：第二次模型调用，核对答案有没有编造；结论只进 notes，不拦答案
+   │
+   ▼
+Answer(text, evidence, timings)：正文 + 证据 + 四段耗时，返回前端
+```
+
+一句话：**在线只做「问句向量化（约 0.2 秒）→ 检索 → 两次模型调用」**，不重新切块、不重算文献向量。
+
+### 1.3 为什么非要拆成两条线
+
+因为成本差三个数量级：离线一次 908 秒（§0），在线一次 4–14 秒，而这十几秒里几乎全是两次模型调用
+（`generate` 与 `guard`，见 §3.9）。切块和向量化是「每篇文档算一次」的死活，放进离线，在线就只剩
+检索和生成；要是每问一次都去解析 PDF、重算 791 块向量，一等就是几十秒，演示没法用。
 
 ---
 
