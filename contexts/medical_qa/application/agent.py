@@ -296,6 +296,9 @@ class MultiHopAgent:
         # 被拦截且没有图谱事实可回退时，正文只是一句说明，不能说「有答案」
         if compose_blocked and not facts:
             status = AnswerStatus.INSUFFICIENT
+        # 两段都空：正文是「没找到」的固定文案，不能因为非空就报 ok
+        if not facts and not documents:
+            status = AnswerStatus.INSUFFICIENT
 
         # 依据正文实际引用到的编号决定证据条数
         cited = cited_indices(text, len(documents))

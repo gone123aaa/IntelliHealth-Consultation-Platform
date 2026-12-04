@@ -130,3 +130,21 @@ def test_agent_removes_invalid_citations():
     answer = agent.answer(question, classification)
     assert "[9]" not in answer.text
     assert "已移除 2 处无效的文献引用标注" in answer.text
+
+
+def test_empty_facts_and_documents_is_insufficient_not_ok():
+    """两段都空：正文是「没找到」的固定文案，状态必须是 insufficient。
+
+    2026-12-04 修：DAG 兜底原来按「正文非空」判 ok，把「没找到」报成答上了，
+    评测里会虚高有效回答率，也和主路径（工具循环）的状态不一致。
+    """
+
+    class EmptyGraph(IntentGraph):
+        def execute(self, query):
+            return GraphResult()
+
+    agent = MultiHopAgent(EmptyGraph(), retriever=StubRetriever([]), llm=FakeLLM("不该被用到的正文"))
+    question, classification = make_question("感冒吃什么药？这些药分别属于哪个厂家生产的？")
+    answer = agent.answer(question, classification)
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert answer.evidence == ()

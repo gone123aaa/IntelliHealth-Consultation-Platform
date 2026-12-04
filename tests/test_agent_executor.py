@@ -350,11 +350,12 @@ def test_no_graph_tool_means_none():
 
 
 def test_discarded_generated_result_is_recorded_as_gate():
+    # 工具上报的 note 是 REASON_UNANCHORED（值 "unanchored"），对外契约叫 result_not_anchored
     outcomes = {
         "nl2cypher": ToolOutcome(
             text="查询结果没有挂在「高血压」上，判定为不可信，已丢弃。",
             ok=False,
-            note="result_not_anchored",
+            note="unanchored",
         )
     }
     turn = ToolTurn(

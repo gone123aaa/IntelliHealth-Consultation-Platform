@@ -23,6 +23,7 @@ from typing import Any, Sequence
 from contexts.medical_qa.application.executor.base import ExecContext, LinkerLike
 from contexts.medical_qa.application.tools import ToolBox
 from contexts.medical_qa.domain.errors import DomainError, LLMUnavailableError
+from contexts.medical_qa.domain.graph.gate import REASON_UNANCHORED
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
 from contexts.medical_qa.domain.intent.classifier import IntentClassifier
 from contexts.medical_qa.domain.model import (
@@ -427,7 +428,13 @@ def _graph_trace(paths: Sequence[str], trace: Sequence[ToolCall]) -> tuple[str, 
         graph_path = "template"
     else:
         graph_path = "none"
-    gate = "result_not_anchored" if any(call.note == "result_not_anchored" for call in trace) else None
+    # 工具上报的是 REASON_UNANCHORED（值 "unanchored"），契约里对外叫 result_not_anchored。
+    # 之前这里直接比 "result_not_anchored"，全仓库没人产生这个字符串，gate 永远是 None。
+    gate = (
+        "result_not_anchored"
+        if any(call.note == REASON_UNANCHORED for call in trace)
+        else None
+    )
     return graph_path, gate
 
 
