@@ -33,9 +33,8 @@ from contexts.medical_qa.application.graph_recall import (
     RecallResult,
     SegmenterLike,
 )
-from contexts.medical_qa.domain.graph.summarize import should_summarize, summarize_or_truncate
+from contexts.medical_qa.domain.graph.summarize import summarize_or_truncate
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
 from contexts.medical_qa.domain.intent.classifier import IntentClassifier
 from contexts.medical_qa.domain.model import Answer, AnswerStatus, Route
 from contexts.medical_qa.domain.ports import GraphInspectorPort, GraphPort, LLMPort
@@ -120,7 +119,6 @@ class GraphExecutor:
         self._recall = recall
         self._llm = llm
         self._allow_nl2cypher = allow_nl2cypher
-        self._guardrail = FactGuardrail(llm)
 
     def apply_overrides(self, *, gate_mode: int | None = None) -> None:
         """在线更新资格门槛模式（管理端配置热改）。
@@ -145,17 +143,13 @@ class GraphExecutor:
         notes = list(segment.notes)
         timings = dict(segment.timings)
         if segment.status is AnswerStatus.OK and self._llm is not None:
-            source = text
             started = time.perf_counter()
             text = summarize_or_truncate(self._llm, ctx.text, text)
             compose_ms = _ms(started)
             if compose_ms > 0:
                 timings["compose"] = compose_ms
-            if should_summarize(source):
-                # 摘要图谱/agent 里唯一的自由改写：过一遍事实护栏，只加提示不阻断
-                verdict = self._guardrail.check(text, source)
-                if verdict.note:
-                    notes.append(verdict.note)
+            # 摘要结果不过事实护栏：图谱模式的答案来自结构化事实本身，
+            # 摘要只是把同一批事实压短（2026-12-04 决定，见 docs/09 §3.7）
 
         return Answer(
             text=text,

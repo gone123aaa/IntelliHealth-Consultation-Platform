@@ -543,6 +543,7 @@ def create_app(container: Container | None = None) -> FastAPI:
                 cached=answer.cached,
                 elapsed_ms=answer.elapsed_ms,
                 degraded=answer.degraded,
+                blocked=answer.blocked,
                 graph_path=answer.graph_path,
                 gate=answer.gate,
                 cypher=answer.cypher,

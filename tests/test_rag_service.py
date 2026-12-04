@@ -77,6 +77,25 @@ def test_empty_context_passes_without_calling_model():
     assert llm.prompts == []
 
 
+def test_unsupported_list_wins_even_when_grounded_true():
+    # 模型自相矛盾：结论写 true，却列了具体没依据的句子 → 仍然拦
+    guardrail = FactGuardrail(
+        VerdictLLM("正文", '{"grounded": true, "unsupported": ["可以手术根治"], "reason": "?"}')
+    )
+    report = guardrail.check("高血压可以手术根治。", "高血压患者应限制食盐摄入。")
+    assert report.blocked is True
+    assert report.unsupported == ("可以手术根治",)
+
+
+def test_bare_false_verdict_blocks_without_list():
+    # 模型只改了布尔、没列句子 → 也要拦，否则等于放过一次「没依据」的结论
+    guardrail = FactGuardrail(VerdictLLM("正文", '{"grounded": false, "unsupported": []}'))
+    report = guardrail.check("高血压可以手术根治。", "高血压患者应限制食盐摄入。")
+    assert report.blocked is True
+    assert report.unsupported == ()
+    assert "已不予展示" in report.block_text
+
+
 # --- rag service ---
 def test_rag_with_llm_returns_cited_answer():
     llm = FakeLLM("高血压患者需要限制食盐摄入，每日不超过五克[1]。同时应保持规律运动[1]。")
@@ -110,14 +129,49 @@ def test_rag_degrades_when_llm_raises():
     assert "500" not in answer.text
 
 
-def test_rag_appends_grounding_note_for_unsupported_claims():
+def test_rag_blocks_answer_when_guardrail_finds_fabrication():
     llm = VerdictLLM(
         "高血压需要长期服用进口特效药才能控制，并且可以完全治愈[1]。", UNGROUNDED
     )
     service = RagAnswerService(StubRetriever([make_hit()]), llm)
     answer = service.answer("高血压能治好吗")
-    assert "未能" in answer.text
+    # 拦截：模型答案与资料摘录都不展示，只留一句说明 + 被拦下的句子
+    assert answer.blocked is True
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert "已不予展示" in answer.text
+    assert "可以手术根治" in answer.text
+    assert "进口特效药" not in answer.text
+    assert "资料原文" not in answer.text
+    assert answer.disputed == ("可以手术根治",)
+    # 证据仍然列出：那是「查过哪些资料」，不是答案正文
+    assert answer.evidence
+
+
+def test_rag_extractive_answer_skips_guardrail():
+    # 正文是资料原文摘录（生成失败），没有编造的可能，不该再花一次模型调用去核
+    llm = FakeLLM(raises=RuntimeError("500"))
+    service = RagAnswerService(StubRetriever([make_hit()]), llm)
+    answer = service.answer("高血压饮食注意什么")
+    assert answer.status is AnswerStatus.DEGRADED
+    assert answer.blocked is False
+    assert llm.prompts, "生成阶段应该调用过模型"
+    assert [prompt for prompt in llm.prompts if "事实核查" in prompt[0]] == []
+
+
+def test_rag_reports_when_guardrail_itself_fails():
+    class BrokenVerdictLLM(VerdictLLM):
+        def complete(self, system, user, *, temperature=None, timeout_s=None):
+            if "事实核查" in system:
+                raise RuntimeError("timeout")
+            return super().complete(system, user, temperature=temperature, timeout_s=timeout_s)
+
+    llm = BrokenVerdictLLM("高血压患者应限制食盐摄入[1]。", "{}")
+    service = RagAnswerService(StubRetriever([make_hit()]), llm)
+    answer = service.answer("高血压平时要注意什么")
+    # 核查失败按放行处理，但不能静默
+    assert answer.blocked is False
     assert answer.status is AnswerStatus.OK
+    assert "本次未完成回答依据核对" in answer.text
 
 
 def test_rag_removes_citations_without_documents():

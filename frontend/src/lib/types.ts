@@ -47,6 +47,8 @@ export interface ChatMeta {
   gate?: string | null
   /** 实际执行的生成式查询（最多 500 字），仅生成式回答有值。 */
   cypher?: string | null
+  /** 是否被事实护栏拦截（正文已换成说明，原答案不予展示）。 */
+  blocked?: boolean
 }
 
 export interface ChatResponse {

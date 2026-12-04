@@ -25,7 +25,7 @@ from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.executor.graph_executor import GraphSegment, SegmenterLike
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
+from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail, GuardrailVerdict
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -176,13 +176,39 @@ class HybridExecutor:
             status = AnswerStatus.OK
         else:
             started = time.perf_counter()
-            text, used_llm = self._compose(ctx.text, facts, hits, notes, ctx.history)
+            text, used_llm, verdict = self._compose(ctx.text, facts, hits, notes, ctx.history)
             compose_ms = _ms(started)
             if compose_ms > 0:
                 timings["compose"] = compose_ms
             status = AnswerStatus.OK if used_llm else AnswerStatus.DEGRADED
             if not used_llm:
                 notes.append("回答生成组件不可用，以上为资料原文摘录")
+
+            if verdict is not None and verdict.blocked:
+                # 文献段有编造：文献部分不展示。图谱事实是结构化数据、有出处，仍然给。
+                if facts:
+                    notes.append(
+                        f"文献部分有 {len(verdict.unsupported)} 处内容无法在资料中核实，未予展示。"
+                    )
+                    text = facts
+                    status = AnswerStatus.DEGRADED
+                else:
+                    text = verdict.block_text or ""
+                    status = AnswerStatus.INSUFFICIENT
+                evidence.extend(self._doc_evidence(hits, min(self._evidence_limit, len(hits))))
+                return self._answer(
+                    ctx,
+                    text,
+                    status,
+                    route=Route.RAG,
+                    timings=timings,
+                    notes=notes,
+                    evidence=tuple(evidence),
+                    degraded=True,
+                    intent=segment.intent,
+                    blocked=True,
+                    disputed=verdict.unsupported,
+                )
 
             cited = cited_indices(text, len(hits))
             count = min(max(self._evidence_limit, max(cited, default=0)), len(hits))
@@ -208,7 +234,7 @@ class HybridExecutor:
         hits: Sequence[DocumentHit],
         notes: list[str],
         history: Sequence[tuple[str, str]] = (),
-    ) -> tuple[str, bool]:
+    ) -> tuple[str, bool, GuardrailVerdict | None]:
         """把事实与文献综合成正文。
 
         Args:
@@ -216,16 +242,17 @@ class HybridExecutor:
             facts: 图谱事实文本。
             hits: 文献召回结果。
             notes: 用于追加清洗与依据说明的列表。
+            history: 之前的对话轮次，只进提示词。
 
         Returns:
-            (正文, 是否成功调用模型)。
+            (正文, 是否成功调用模型, 护栏结论)；拼摘录降级时结论为 None。
         """
         lines = [
             f"[{index}] {hit.chunk.text.strip()[:240]}"
             for index, hit in enumerate(hits, start=1)
         ]
         if self._llm is None or not getattr(self._llm, "available", False):
-            return self._extractive(facts, lines), False
+            return self._extractive(facts, lines), False, None
 
         prompt = build_fusion_prompt(
             question, facts, lines, history=transcript(history) if history else ""
@@ -234,7 +261,7 @@ class HybridExecutor:
             raw = self._llm.complete(FUSION_SYSTEM, prompt, temperature=0.2)
         except Exception as exc:
             logger.warning("hybrid compose failed: %s", type(exc).__name__)
-            return self._extractive(facts, lines), False
+            return self._extractive(facts, lines), False, None
 
         text = raw.strip().strip("`").strip()
         # 依据检查失败不得阻断问答（需求 12.5），但也不能声称已核实
@@ -243,13 +270,13 @@ class HybridExecutor:
             if check.invalid:
                 notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注")
             report = self._guardrail.check(text, "\n\n".join([facts, *[hit.chunk.text for hit in hits]]))
-            if report.note:
-                notes.append(report.note)
-            return check.text, True
+            if report.failed_to_check and report.failure_note:
+                notes.append(report.failure_note)
+            return check.text, True, report
         except Exception:
             logger.warning("hybrid grounding check failed", exc_info=True)
             notes.append("本次未能完成回答依据核对，请谨慎参考。")
-            return text, True
+            return text, True, None
 
     @staticmethod
     def _extractive(facts: str, lines: Sequence[str]) -> str:
@@ -301,6 +328,8 @@ class HybridExecutor:
         evidence: tuple[Evidence, ...] = (),
         degraded: bool = False,
         intent: str | None = None,
+        blocked: bool = False,
+        disputed: tuple[str, ...] = (),
     ) -> Answer:
         """构造双路模式的 Answer。
 
@@ -314,6 +343,8 @@ class HybridExecutor:
             evidence: 证据。
             degraded: 是否降级。
             intent: 图谱段判定的主意图，透传后回填 `meta.intent`。
+            blocked: 是否被事实护栏拦截。
+            disputed: 被判定为无依据的陈述。
 
         Returns:
             填好公共字段的 Answer。
@@ -329,6 +360,8 @@ class HybridExecutor:
             mode=ctx.mode.value,
             timings=dict(timings),
             notes=tuple(dict.fromkeys(note for note in notes if note)),
+            blocked=blocked,
+            disputed=disputed,
         )
 
 

@@ -292,6 +292,8 @@ class Answer:
         graph_path: 图谱回答实际走的路（template / nl2cypher / none），非图谱模式为 None。
         gate: 图谱资格判定结论（如 intent_anchor、single_anchor_open、shadow:...），未判定为 None。
         cypher: 本次实际执行的生成式查询（截断 500 字），仅供 graph 模式的折叠回显。
+        blocked: 是否被事实护栏拦下（正文已换成说明，原答案不予展示）。
+        disputed: 事实护栏判定的无依据陈述，供界面与评测追溯。
     """
 
     text: str
@@ -311,6 +313,8 @@ class Answer:
     graph_path: str | None = None
     gate: str | None = None
     cypher: str | None = None
+    blocked: bool = False
+    disputed: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """把字符串形式的 status / route 统一转换为枚举。"""

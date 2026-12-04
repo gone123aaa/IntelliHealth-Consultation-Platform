@@ -74,6 +74,7 @@ class AgentState(TypedDict, total=False):
         documents: 文献召回结果。
         answer_text: 综合后的回答正文。
         compose_degraded: 综合阶段是否降级（模型未参与，正文是原始片段拼接）。
+        compose_blocked: 综合结果是否被事实护栏拦下（文献部分不予展示）。
     """
 
     question: str
@@ -85,6 +86,7 @@ class AgentState(TypedDict, total=False):
     documents: list[DocumentHit]
     answer_text: str
     compose_degraded: bool
+    compose_blocked: bool
 
 
 class MultiHopAgent:
@@ -237,8 +239,8 @@ class MultiHopAgent:
         """
         facts = state.get("facts") or []
         documents = state.get("documents") or []
-        text, degraded = self._compose(state["question"], facts, documents)
-        return {"answer_text": text, "compose_degraded": degraded}
+        text, degraded, blocked = self._compose(state["question"], facts, documents)
+        return {"answer_text": text, "compose_degraded": degraded, "compose_blocked": blocked}
 
     # --- 对外 ---
     def answer(self, question: Question, classification: Classification) -> Answer:
@@ -286,10 +288,14 @@ class MultiHopAgent:
         documents = final.get("documents") or []
         text = (final.get("answer_text") or "").strip()
         compose_degraded = bool(final.get("compose_degraded"))
+        compose_blocked = bool(final.get("compose_blocked"))
         # 模型没参与的「答案」只是片段拼接：状态必须是 degraded，不能报 ok
         status = AnswerStatus.OK if text else AnswerStatus.INSUFFICIENT
         if text and compose_degraded:
             status = AnswerStatus.DEGRADED
+        # 被拦截且没有图谱事实可回退时，正文只是一句说明，不能说「有答案」
+        if compose_blocked and not facts:
+            status = AnswerStatus.INSUFFICIENT
 
         # 依据正文实际引用到的编号决定证据条数
         cited = cited_indices(text, len(documents))
@@ -323,6 +329,7 @@ class MultiHopAgent:
                 evidence=tuple(evidence),
                 degraded=compose_degraded
                 or not (self._llm and getattr(self._llm, "available", False)),
+                blocked=compose_blocked,
             ),
             disclaimer=DISCLAIMER,
             elapsed_ms=int((time.perf_counter() - started) * 1000),
@@ -373,7 +380,9 @@ class MultiHopAgent:
             "text": text,
         }
 
-    def _compose(self, question: str, facts: list[dict], documents: list[DocumentHit]) -> tuple[str, bool]:
+    def _compose(
+        self, question: str, facts: list[dict], documents: list[DocumentHit]
+    ) -> tuple[str, bool, bool]:
         """把事实与文献拼成提示词并调用 LLM 综合。
 
         Args:
@@ -382,7 +391,8 @@ class MultiHopAgent:
             documents: 文献召回结果。
 
         Returns:
-            `(正文, 是否降级)`；模型不可用或调用失败时正文是原始片段拼接，降级为 True。
+            `(正文, 是否降级, 是否被护栏拦截)`；模型不可用或调用失败时正文是原始片段
+            拼接，降级为 True。被拦截时只上图谱事实（有的话），文献部分不予展示。
         """
         fact_lines = "\n".join(f"- {fact['text']}" for fact in facts)
         doc_lines = "\n".join(
@@ -390,7 +400,7 @@ class MultiHopAgent:
             for i, hit in enumerate(documents, start=1)
         )
         if not fact_lines and not doc_lines:
-            return "现有资料中没有找到与该问题直接相关的内容。", False
+            return "现有资料中没有找到与该问题直接相关的内容。", False, False
 
         degraded = False
         llm_ready = self._llm is not None and getattr(self._llm, "available", False)
@@ -409,21 +419,42 @@ class MultiHopAgent:
             text = self._fallback_text(fact_lines, doc_lines)
             degraded = True
 
-        # 统一清洗越界引用并追加依据提示
+        if degraded:
+            # 正文是原文片段拼接，没有「模型编造」的可能，不再花一次调用去核它
+            return text, True, False
+
+        # 统一清洗越界引用并核查依据
         check = sanitize_citations(text, len(documents))
         text = check.text
         notes: list[str] = []
         if check.invalid:
             notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注")
-        report = self._guardrail.check(
-            text,
-            "\n\n".join([fact["text"] for fact in facts] + [hit.chunk.text for hit in documents]),
-        )
-        if report.note:
-            notes.append(report.note)
+        try:
+            report = self._guardrail.check(
+                text,
+                "\n\n".join([fact["text"] for fact in facts] + [hit.chunk.text for hit in documents]),
+            )
+        except Exception:
+            # 护栏自身出问题也不能把这次问答带走：放行，但必须留痕
+            logger.warning("agent grounding check failed", exc_info=True)
+            notes.append("本次未能完成回答依据核对，请谨慎参考。")
+            if notes:
+                text = f"{text}\n\n（{'；'.join(notes)}）"
+            return text, degraded, False
+        if report.blocked:
+            # 有编造：模型答案不展示。图谱事实是结构化数据、有出处，仍然给。
+            if fact_lines:
+                return (
+                    f"{fact_lines}\n\n（文献部分有 {len(report.unsupported)} 处内容无法在资料中核实，未予展示。）",
+                    True,
+                    True,
+                )
+            return report.block_text or "", True, True
+        if report.failed_to_check and report.failure_note:
+            notes.append(report.failure_note)
         if notes:
             text = f"{text}\n\n（{'；'.join(notes)}）"
-        return text, degraded
+        return text, degraded, False
 
     @staticmethod
     def _fallback_text(fact_lines: str, doc_lines: str) -> str:

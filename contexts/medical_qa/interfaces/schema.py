@@ -258,6 +258,7 @@ class ChatMeta(BaseModel):
         gate: 图谱资格判定结论；影子模式下被拦的问题以 shadow: 前缀出现；
             agent 模式下生成结果被锚定校验丢弃时为 result_not_anchored。
         cypher: 实际执行的生成式查询（最多 500 字），仅 graph 模式的生成式回答有值。
+        blocked: 是否被事实护栏拦截（正文已换成说明，原答案不予展示）。
     """
 
     intent: str | None = None
@@ -269,6 +270,7 @@ class ChatMeta(BaseModel):
     cached: bool = False
     elapsed_ms: int = 0
     degraded: bool = False
+    blocked: bool = False
     graph_path: str | None = None
     gate: str | None = None
     cypher: str | None = None

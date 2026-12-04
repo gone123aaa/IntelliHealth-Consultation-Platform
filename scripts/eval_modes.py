@@ -230,6 +230,7 @@ def run_one(service, item: dict, mode: str, *, judge=None) -> dict:
         "doc_count": doc_count,
         "citation_ok": citation_ok(answer.text, doc_count),
         "degraded": bool(answer.degraded),
+        "blocked": bool(answer.blocked),
         "elapsed_ms": int(answer.elapsed_ms or wall_ms),
         "wall_ms": wall_ms,
         "facts_hit": facts_hit,
@@ -279,6 +280,7 @@ def summarize(rows: list[dict], items: list[dict], modes: list[str]) -> list[dic
         answered = sum(1 for row in subset if row["status"] in ("ok", "degraded"))
         cited = sum(1 for row in subset if row["citation_ok"])
         degraded = sum(1 for row in subset if row["degraded"])
+        blocked = sum(1 for row in subset if row.get("blocked"))
         elapsed = [row["elapsed_ms"] for row in subset]
         facts_hit = sum(row["facts_hit"] for row in subset)
         facts_total = sum(row["facts_total"] for row in subset)
@@ -295,6 +297,7 @@ def summarize(rows: list[dict], items: list[dict], modes: list[str]) -> list[dic
                 "answered": percent(answered, len(subset)),
                 "citation": percent(cited, len(subset)),
                 "degraded": percent(degraded, len(subset)),
+                "blocked": blocked,
                 "facts": percent(facts_hit, facts_total),
                 "judge": f"{sum(judged) / len(judged):.2f}" if judged else "—",
                 "refuse": percent(refused, len(outside)) if outside else "—",
@@ -330,14 +333,14 @@ def render_report(summary: list[dict], rows: list[dict], items: list[dict]) -> s
         "",
         "## 指标对比",
         "",
-        "| 模式 | 证据命中率（全题） | 本模式承诺范围 | 有效回答率 | 引用有效率 | 降级率 | 关键事实 | 判分 | 拒答正确 | P50(ms) | P95(ms) | 平均工具调用 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 模式 | 证据命中率（全题） | 本模式承诺范围 | 有效回答率 | 引用有效率 | 降级率 | 拦截数 | 关键事实 | 判分 | 拒答正确 | P50(ms) | P95(ms) | 平均工具调用 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in summary:
         lines.append(
             f"| `{row['mode']}` | {row['hit']} | {row['scoped']}（{row['scope_n']} 题） | "
             f"{row['answered']} | {row['citation']} | "
-            f"{row['degraded']} | {row['facts']} | {row['judge']} | {row['refuse']} | "
+            f"{row['degraded']} | {row['blocked']} | {row['facts']} | {row['judge']} | {row['refuse']} | "
             f"{int(row['p50'])} | {row['p95']} | {row['avg_tools']} |"
         )
 

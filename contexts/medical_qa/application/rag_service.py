@@ -21,7 +21,7 @@ from typing import Protocol, Sequence
 from contexts.medical_qa.application.context import transcript
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
+from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail, GuardrailVerdict
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -183,8 +183,33 @@ class RagAnswerService:
         if not used_llm:
             notes.append("回答生成组件不可用，以上为资料原文摘录。")
 
-        # 「生成」与「核查」是两次独立的模型调用，分开计时才能看出慢在哪一段
-        text, guard_ms = self._apply_checks(text, hits, notes)
+        # 「生成」与「核查」是两次独立的模型调用，分开计时才能看出慢在哪一段。
+        # 正文是资料原文摘录时不再送核（没有「模型编造」的可能，白花 3~13 秒）。
+        text, verdict, guard_ms = self._apply_checks(text, hits, notes, check_grounding=used_llm)
+        timings = {
+            "retrieve": retrieve_ms,
+            "generate": generate_ms,
+            "guard": guard_ms,
+            "compose": max(0, _ms(started) - retrieve_ms),
+        }
+
+        if verdict is not None and verdict.blocked:
+            # 有编造：不展示模型答案，也不拿资料原文凑一个「答案」冒充回答。
+            # 证据仍然列出——那是「我查过哪些资料」，不是答案正文。
+            return replace(
+                Answer(
+                    text=verdict.block_text or "",
+                    status=AnswerStatus.INSUFFICIENT,
+                    route=Route.RAG,
+                    evidence=self._evidence(hits, min(self._evidence_limit, len(hits))),
+                    blocked=True,
+                    disputed=verdict.unsupported,
+                ),
+                disclaimer=DISCLAIMER,
+                degraded=True,
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+                timings=timings,
+            )
 
         text = text.strip()
         if notes:
@@ -204,42 +229,54 @@ class RagAnswerService:
             disclaimer=DISCLAIMER,
             degraded=not used_llm or bool(retrieval_notes),
             elapsed_ms=int((time.perf_counter() - started) * 1000),
-            timings={
-                "retrieve": retrieve_ms,
-                "generate": generate_ms,
-                "guard": guard_ms,
-                "compose": max(0, int((time.perf_counter() - started) * 1000) - retrieve_ms),
-            },
+            timings=timings,
         )
 
     # --- 内部 ---
-    def _apply_checks(self, text: str, hits: Sequence[DocumentHit], notes: list[str]) -> tuple[str, int]:
-        """清洗引用并核对依据（需求 12.5）。
+    def _apply_checks(
+        self,
+        text: str,
+        hits: Sequence[DocumentHit],
+        notes: list[str],
+        *,
+        check_grounding: bool = True,
+    ) -> tuple[str, GuardrailVerdict | None, int]:
+        """清洗引用并按需核对依据（需求 12.5）。
 
-        检查过程本身失败**不得阻断问答**：吞掉异常，改为在 notes 里说明「未能核对」。
-        也因此不能对外声称回答已经过可靠性确认。
+        核查失败**不阻断问答**：放行，但把「本次未完成核对」写进 notes，
+        不能让用户以为这份答案核过了。
 
         Args:
             text: 待检查的正文。
             hits: 召回结果。
             notes: 需要追加说明的列表。
+            check_grounding: 是否送事实护栏；正文是原文摘录时传 False。
 
         Returns:
-            (清洗后的正文, 核查耗时毫秒)；检查失败时返回原文。
+            (清洗后的正文, 护栏结论或 None, 本步耗时毫秒)。
         """
         started = time.perf_counter()
         try:
             check = sanitize_citations(text, len(hits))
-            text = check.text
-            if check.invalid:
-                notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注。")
-            report = self._guardrail.check(text, "\n\n".join(hit.chunk.text for hit in hits))
-            if report.note:
-                notes.append(report.note)
         except Exception:
+            logger.warning("citation sanitize failed", exc_info=True)
+            notes.append("本次未能完成引用清洗，请谨慎参考。")
+            return text, None, _ms(started)
+        text = check.text
+        if check.invalid:
+            notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注。")
+        if not check_grounding:
+            return text, None, _ms(started)
+        try:
+            report = self._guardrail.check(text, "\n\n".join(hit.chunk.text for hit in hits))
+        except Exception:
+            # 护栏自身出问题也不能把这次问答带走：放行，但必须留痕
             logger.warning("grounding check failed", exc_info=True)
             notes.append("本次未能完成回答依据核对，请谨慎参考。")
-        return text, _ms(started)
+            return text, None, _ms(started)
+        if report.failed_to_check and report.failure_note:
+            notes.append(report.failure_note)
+        return text, report, _ms(started)
 
     @staticmethod
     def _clean(text: str) -> str:

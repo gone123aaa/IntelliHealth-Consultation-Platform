@@ -256,3 +256,47 @@ def test_out_of_range_citation_is_removed():
     answer = make_executor(GOOD_SEGMENT, llm=FakeLLM(reply="只有一条文献 [9]")).run(ctx())
     assert "[9]" not in answer.text
     assert any("无效的文献引用" in note for note in answer.notes)
+
+
+# --- 事实护栏拦截：文献部分不展示，图谱事实仍然给 ---
+
+
+class VerdictLLM(FakeLLM):
+    """事实核查调用返回给定 JSON，其余调用返回正文。"""
+
+    def __init__(self, reply: str, verdict: str) -> None:
+        super().__init__(reply=reply)
+        self.verdict = verdict
+
+    def complete(self, system, user, *, temperature=None, timeout_s=None):
+        if "事实核查" in system:
+            self.prompts.append((system, user))
+            return self.verdict
+        return super().complete(system, user, temperature=temperature, timeout_s=timeout_s)
+
+
+UNGROUNDED = '{"grounded": false, "unsupported": ["高血压可手术根治"], "reason": "资料未提"}'
+
+
+def test_blocked_document_part_keeps_graph_facts():
+    llm = VerdictLLM("高血压常见头痛、头晕，且可手术根治。[1]", UNGROUNDED)
+    answer = make_executor(GOOD_SEGMENT, llm=llm).run(ctx())
+    # 图谱事实是结构化数据、有出处，仍然给；文献综合部分不予展示
+    assert answer.status is AnswerStatus.DEGRADED
+    assert answer.blocked is True
+    assert "头痛" in answer.text
+    assert "手术根治" not in answer.text
+    assert any("文献部分" in note for note in answer.notes)
+    assert {item.kind for item in answer.evidence} == {EvidenceKind.GRAPH, EvidenceKind.DOCUMENT}
+
+
+def test_blocked_without_graph_facts_is_insufficient():
+    llm = VerdictLLM("高血压常见头痛、头晕，且可手术根治。[1]", UNGROUNDED)
+    answer = make_executor(EMPTY_SEGMENT, llm=llm).run(ctx())
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert answer.blocked is True
+    assert "已不予展示" in answer.text
+    # 被拦的句子只会以「引号证据」的形式出现一次，模型原文不展示
+    assert answer.text.count("手术根治") == 1
+    assert "「高血压可手术根治」" in answer.text
+    assert "头痛、头晕" not in answer.text
