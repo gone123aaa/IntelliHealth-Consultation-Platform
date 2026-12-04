@@ -34,10 +34,12 @@ class ScriptedToolLLM:
         self.turns = list(turns)
         self.calls = 0
         self.timeouts: list[float | None] = []
+        self.tool_counts: list[int] = []
 
     def complete_with_tools(self, system, messages, tools, *, temperature=None, timeout_s=None):
         self.calls += 1
         self.timeouts.append(timeout_s)
+        self.tool_counts.append(len(tools))
         if not self.turns:
             return ToolTurn(content="")
         item = self.turns.pop(0)
@@ -150,10 +152,44 @@ def test_step_budget_is_enforced():
     answer = executor.run(ctx())
     assert executor._llm.calls == 2
     assert any("步数上限" in note for note in answer.notes)
-    # 没有最终正文时用检索结果摘要兜底
+    # 没有最终正文时用「最后一次查到的事实」兜底，不再是证据标题列表
     assert answer.status is AnswerStatus.OK
-    assert "高血压" in answer.text
+    assert "硝苯地平" in answer.text
+    assert "根据检索到的信息" not in answer.text
     assert answer.degraded is True
+
+
+def test_last_turn_has_no_tools():
+    """最后一轮不给工具：否则模型会把最后一轮也用来查，永远轮不到写正文。"""
+    turns = [CALL_TURN for _ in range(10)]
+    executor = make_executor(turns, max_steps=3)
+    executor.run(ctx())
+    assert executor._llm.tool_counts[:2] == [1, 1]
+    assert executor._llm.tool_counts[-1] == 0
+
+
+def test_last_turn_tool_calls_are_not_executed():
+    """工具已经禁掉、模型还返回调用：不执行它，直接收尾，否则又没有正文。"""
+    turns = [CALL_TURN, CALL_TURN, CALL_TURN]
+    toolbox = StubToolBox({"graph_template": ToolOutcome(text="硝苯地平", evidence=(GRAPH_EVIDENCE,))})
+    executor = AgentExecutor(ScriptedToolLLM(turns), toolbox, max_steps=2)
+    answer = executor.run(ctx())
+    # 第 1 轮执行了一次工具，第 2 轮（收尾轮）返回的调用被丢弃
+    assert len(answer.trace) == 1
+    assert "硝苯地平" in answer.text
+
+
+def test_fallback_prefers_graph_facts_over_titles():
+    """兜底只拿图谱工具的事实；文献摘录不参与拼正文。"""
+    turns = [CALL_TURN, CALL_TURN]
+    outcomes = {
+        "graph_template": ToolOutcome(text="疾病-并发症：腹膜后淋巴结炎", evidence=(GRAPH_EVIDENCE,)),
+        "doc_search": ToolOutcome(text="[1] 某指南 第2页：……", evidence=(DOC_EVIDENCE,)),
+    }
+    executor = AgentExecutor(ScriptedToolLLM(turns), StubToolBox(outcomes), max_steps=2)
+    answer = executor.run(ctx())
+    assert "腹膜后淋巴结炎" in answer.text
+    assert "某指南" not in answer.text
 
 
 def test_single_tool_failure_does_not_mark_degraded():

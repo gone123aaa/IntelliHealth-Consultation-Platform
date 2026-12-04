@@ -50,7 +50,9 @@ SYSTEM = """你是大健康知识助手，可以调用工具查询知识图谱�
 5. 工具回「实体不存在」「没通过校验」「结果未锚定」时，不要用同样的参数重试，改换工具或换名称；
 6. 文献没检索到相关片段时，改用图谱或 nl2cypher 再试一次；
 7. 同一个工具、同样的参数不要重复调用；列举名称时不要出现重复项；信息足够就停止调用；
-8. 最多调用 6 次工具。
+8. 最多调用 6 次工具；
+9. 一句话里含两个子问题（如「有什么并发症？要吃什么药？」）时，每个子问题最多查一次，
+   第三次调用之前必须开始写正文——最后一轮没有工具可用，只能写正文。
 
 回答要求：
 - 只写资料里有的内容，不编造，不做诊断或处方结论；
@@ -65,6 +67,31 @@ INSUFFICIENT_TEXT = (
 
 # 剩余预算低于这个值就不再发起模型调用：一次调用至少要留这么久才有意义
 MIN_CALL_SECONDS = 1.0
+
+# 这两个工具的结果是「事实清单」，兜底作答时可以直接拿出来用；
+# doc_search 的结果是摘录片段，拼进正文会变成另一坨引用，不用它兜底。
+_GRAPH_TOOLS = frozenset({"graph_template", "nl2cypher"})
+
+# 兜底正文的长度上限：一句话够说明查到了什么，太长又变回「罗列」。
+_FACT_LIMIT = 220
+
+
+def _shorten(text: str, limit: int = _FACT_LIMIT) -> str:
+    """把工具结果压成一句能进正文的话。
+
+    Args:
+        text: 工具结果正文（多行、可能带编号）。
+        limit: 最大字符数。
+
+    Returns:
+        单行文本；超长时在句末标点处截断，没有句末标点时直接截断并加省略号。
+    """
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat.rstrip("。；; ")
+    window = flat[:limit]
+    cut = max(window.rfind(mark) for mark in ("。", "；", ";", "，", ","))
+    return (window[:cut] if cut > 0 else window).rstrip("。；; ")
 
 
 class DagFallback:
@@ -122,9 +149,9 @@ class AgentExecutor:
         toolbox: ToolBox,
         *,
         fallback: DagFallback | None = None,
-        max_steps: int = 4,
+        max_steps: int = 5,
         max_tool_calls: int = 6,
-        timeout_s: float = 20.0,
+        timeout_s: float = 24.0,
     ) -> None:
         """装配执行器。
 
@@ -173,6 +200,9 @@ class AgentExecutor:
         evidence: list[Evidence] = []
         paths: list[str] = []
         cyphers: list[str] = []
+        # 成功取到的图谱工具结果正文：预算/步数耗尽、模型又没写正文时，用它兜底作答，
+        # 而不是把证据标题拼成「根据检索到的信息：A.pdf、B.pdf」。
+        facts: list[str] = []
 
         # 翻页不经过模型：「再显示 5 种」= 上一轮语句换一页，直接查出来返回
         if ctx.page is not None and ctx.previous_cypher:
@@ -213,11 +243,15 @@ class AgentExecutor:
                 degraded = True
                 stopped_early = True
                 break
+            # 最后一轮不给工具：否则模型会把最后一轮也用来查，永远轮不到写正文。
+            # 实测「Brenneman综合征有什么并发症？要吃什么药？」4 轮全在调工具，
+            # 结果是「已达步数上限 + 模型未给出正文」。
+            final_turn = step == self._max_steps - 1
             try:
                 turn = self._llm.complete_with_tools(
                     SYSTEM,
                     messages,
-                    list(self._toolbox.specs()),
+                    [] if final_turn else list(self._toolbox.specs()),
                     temperature=0.2,
                     timeout_s=remaining,
                 )
@@ -238,7 +272,15 @@ class AgentExecutor:
                 finished = True
                 break
 
-            messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes, paths, cyphers))
+            if final_turn:
+                # 工具已经禁掉了它还返回调用：不执行（执行就又没有正文），直接收尾
+                content = turn.content or ""
+                finished = bool(content.strip())
+                break
+
+            messages.extend(
+                self._tool_messages(ctx, turn, trace, evidence, notes, paths, cyphers, facts)
+            )
 
         if not finished:
             degraded = True
@@ -249,24 +291,34 @@ class AgentExecutor:
         elapsed = _ms(started)
         graph_path, gate = _graph_trace(paths, trace)
         if not content.strip():
-            titles = [item.title for item in evidence]
-            if titles:
-                content = f"根据检索到的信息：{'、'.join(dict.fromkeys(titles))}。"
-                notes.append("模型未给出正文，已用检索结果摘要代替")
+            # 兜底用「已经查到的事实」，不用证据标题：标题拼出来的是一串文件名，
+            # 既不是答案，还会把 `_NormalPdf` 这种抓取痕迹带进正文。
+            if facts:
+                content = (
+                    f"已查到：{_shorten(facts[-1])}。"
+                    "本次没能在预算内查完全部子问题，以上只覆盖其中一部分。"
+                )
+                notes.append("模型未给出正文，已改用最后一次查到的结果作答")
                 degraded = True
             else:
-                return self._answer(
-                    ctx,
-                    INSUFFICIENT_TEXT,
-                    AnswerStatus.INSUFFICIENT,
-                    timings={"agent": elapsed},
-                    notes=notes,
-                    trace=trace,
-                    graph_path=graph_path,
-                    gate=gate,
-                    degraded=degraded,
-                    cypher=cyphers[-1] if cyphers else None,
-                )
+                titles = [item.title for item in evidence]
+                if titles:
+                    content = f"检索到 {len(titles)} 条资料，但没能在预算内整理成回答，请点开依据自行核对。"
+                    notes.append("模型未给出正文，已用检索结果说明代替")
+                    degraded = True
+                else:
+                    return self._answer(
+                        ctx,
+                        INSUFFICIENT_TEXT,
+                        AnswerStatus.INSUFFICIENT,
+                        timings={"agent": elapsed},
+                        notes=notes,
+                        trace=trace,
+                        graph_path=graph_path,
+                        gate=gate,
+                        degraded=degraded,
+                        cypher=cyphers[-1] if cyphers else None,
+                    )
 
         if any(not call.ok for call in trace):
             notes.append(f"有 {sum(1 for call in trace if not call.ok)} 次工具调用失败")
@@ -306,6 +358,7 @@ class AgentExecutor:
         notes: list[str],
         paths: list[str],
         cyphers: list[str],
+        facts: list[str],
     ) -> list[dict[str, Any]]:
         """执行本轮工具调用并构造回填给模型的消息。
 
@@ -317,6 +370,7 @@ class AgentExecutor:
             notes: 累积的说明。
             paths: 累积的图谱路径（template / nl2cypher），用于写 graph_path。
             cyphers: 累积的图谱语句，最后一条写进 meta.cypher 供下一轮翻页复用。
+            facts: 成功的图谱工具结果正文，兜底作答时用最后一条。
 
         Returns:
             追加到对话历史的消息列表（assistant + 若干 tool）。
@@ -341,6 +395,8 @@ class AgentExecutor:
                     paths.append(outcome.path)
                 if outcome.cypher:
                     cyphers.append(outcome.cypher)
+                if ok and text.strip() and request.name in _GRAPH_TOOLS:
+                    facts.append(text)
                 trace.append(
                     ToolCall(
                         tool=request.name,

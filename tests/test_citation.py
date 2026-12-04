@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from contexts.medical_qa.domain.rag.citation import cited_indices, sanitize_citations
+from contexts.medical_qa.domain.rag.citation import (
+    cited_indices,
+    document_title,
+    sanitize_citations,
+)
 
 
 def test_valid_citations_are_kept_and_collected():
@@ -61,3 +65,22 @@ def test_empty_text_and_no_citation():
 )
 def test_cited_indices(text: str, limit: int, expected: tuple[int, ...]):
     assert cited_indices(text, limit) == expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        # 语料里 23/26 篇的文件名带下载器后缀，标题直接取自文件名
+        ("一氧化氮在肾性高血压大鼠心肌肥厚中的作用_NormalPdf", "一氧化氮在肾性高血压大鼠心肌肥厚中的作用"),
+        ("某研究_NormalPdf.pdf", "某研究"),
+        ("某研究_NormalPDF", "某研究"),
+        # 重复下载留下的 (1)
+        ("某研究_NormalPdf (1)", "某研究"),
+        # 本来就干净的标题不动
+        ("高血压防治指南解读", "高血压防治指南解读"),
+        # 清洗后为空时退回原值，依据栏不能出现空标题
+        ("_NormalPdf", "_NormalPdf"),
+    ],
+)
+def test_document_title_strips_scrape_marks(raw: str, expected: str):
+    assert document_title(raw) == expected

@@ -108,9 +108,9 @@ class Settings(BaseSettings):
     hybrid_nl2cypher: bool = True         # hybrid 的图谱段是否也用 NL2Cypher
     hybrid_doc_top_k: int = 6             # hybrid 文献段条数
     auto_strategy: str = "v0"             # auto 的路由表版本：v0 现状 / v1 新表
-    agent_max_steps: int = 4              # agent 的模型轮数上限
+    agent_max_steps: int = 5              # agent 的模型轮数上限（最后一轮不给工具，只写正文）
     agent_max_tool_calls: int = 6         # agent 的工具调用总次数上限
-    agent_timeout_s: float = 20.0         # agent 总超时秒数
+    agent_timeout_s: float = 24.0         # agent 总超时秒数
 
     # --- 缓存与并发 ---
     cache_ttl_s: int = 600

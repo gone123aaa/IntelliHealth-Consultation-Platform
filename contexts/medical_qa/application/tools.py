@@ -43,10 +43,20 @@ from contexts.medical_qa.domain.model import (
     GraphQuery,
 )
 from contexts.medical_qa.domain.ports import GraphPort
+from contexts.medical_qa.domain.rag.citation import document_title
 
 logger = logging.getLogger(__name__)
 
 _INTENT_VALUES = [intent.value for intent in GRAPH_INTENTS]
+
+# 工具里检索用的相关性门槛，比 rag 的全局阈值高。
+#
+# 为什么单独一条：模型自己造的 query 往往很短（「某病 治疗 用药」），而 0.55 是按用户
+# 完整问句标定的，对短 query 太松。实测「Brenneman综合征 治疗 用药」在 0.55 下把
+# 《肝癌 TACE》《酒精性脑损伤》《围术期肌钙蛋白》三篇不相干的文献带进证据，
+# 临时调到 0.68 后三篇全部消失、答案变成「文献检索也未找到相关片段」。
+# 只挡向量路：BM25 兜底的分数量纲不同，不能套同一个数。
+DOC_MIN_SCORE = 0.66
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,7 +381,7 @@ class ToolBox:
         if not query:
             return ToolOutcome(text="错误：缺少 query 参数。", ok=False, note="missing_query")
         top_k = _as_int(args.get("top_k"), self._doc_top_k)
-        hits = list(self._retriever.search(query, top_k=top_k))
+        hits = [hit for hit in self._retriever.search(query, top_k=top_k) if _relevant_doc(hit)]
         if not hits:
             return ToolOutcome(text="没有检索到相关文献。", ok=True, note="empty")
 
@@ -382,7 +392,7 @@ class ToolBox:
         evidence = tuple(
             Evidence(
                 kind=EvidenceKind.DOCUMENT,
-                title=hit.chunk.title or hit.chunk.source,
+                title=document_title(hit.chunk.title or hit.chunk.source),
                 detail=f"[{index}] 第{hit.chunk.page}页",
                 source=hit.chunk.source,
             )
@@ -445,6 +455,20 @@ def _as_int(value: Any, default: int) -> int:
     except (TypeError, ValueError):
         number = default
     return max(1, min(number, 50))
+
+
+def _relevant_doc(hit: DocumentHit) -> bool:
+    """判断一条文献命中够不够相关，供工具侧使用。
+
+    Args:
+        hit: 检索命中的文本块。
+
+    Returns:
+        True 表示保留；只挡向量路（BM25 兜底的分数量纲不同），且用工具自己的门槛。
+    """
+    if hit.retriever != "dense":
+        return True
+    return hit.score >= DOC_MIN_SCORE
 
 
 def dumps_args(args: Mapping[str, Any]) -> str:

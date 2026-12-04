@@ -1,14 +1,15 @@
-"""文献引用标注的解析与校验。
+"""文献引用标注的解析与校验，以及文献标题的呈现清洗。
 
 职责：
 - 解析 LLM 输出中的 ``[n]`` / ``[n-m]`` 引用标注。
 - 移除越界、[0]、跨度过大的无效标注，并记录被移除的内容。
 - 统计有效引用编号，供上层决定附带多少条证据。
+- 把抓取痕迹（`_NormalPdf`、``.pdf``）从文献标题里去掉，见 `document_title`。
 
 主要定义：
-- 常量：MAX_RANGE_SPAN 与两条正则。
+- 常量：MAX_RANGE_SPAN 与三条正则。
 - 数据类：CitationCheck。
-- 函数：sanitize_citations（清洗）、cited_indices（收集编号）。
+- 函数：sanitize_citations（清洗）、cited_indices（收集编号）、document_title（标题清洗）。
 
 统一约定：
 - 只保留落在 ``1..limit`` 范围内的标注；
@@ -24,6 +25,25 @@ from dataclasses import dataclass
 MAX_RANGE_SPAN = 20
 _CITATION = re.compile(r"\[(\d+)(?:\s*[-–—~～]\s*(\d+))?\]")
 _EXTRA_SPACE = re.compile(r"[ \t]{2,}")
+# 语料里有 23/26 篇的文件名带下载器后缀 `_NormalPdf`，`pdf_title()` 直接拿文件名当标题，
+# 于是它出现在依据栏和兜底文案里，看着像乱码。清洗放在这里，所有出口共用。
+_SCRAPE_SUFFIX = re.compile(r"[_\s]*normalpdf\b", re.IGNORECASE)
+_DUP_MARK = re.compile(r"\s*\(\d+\)\s*$")
+_PDF_EXT = re.compile(r"\.pdf$", re.IGNORECASE)
+
+
+def document_title(title: str) -> str:
+    """去掉文献标题里的抓取痕迹，保留可读标题。
+
+    Args:
+        title: 原始标题（通常是 PDF 文件名去扩展名）。
+
+    Returns:
+        清洗后的标题；清洗后为空时退回原值，不让依据栏出现空标题。
+    """
+    cleaned = _PDF_EXT.sub("", _SCRAPE_SUFFIX.sub("", title or ""))
+    cleaned = _DUP_MARK.sub("", cleaned).strip(" _-·")
+    return cleaned or (title or "").strip()
 
 
 def _numbers(match: re.Match[str]) -> tuple[int, ...] | None:

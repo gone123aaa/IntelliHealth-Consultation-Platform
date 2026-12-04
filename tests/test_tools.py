@@ -1,6 +1,8 @@
-"""工具注册表：四个工具的行为与错误包装。"""
+"""工具注册表：三个工具的行为与错误包装。"""
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 from contexts.medical_qa.application.graph_recall import GraphRecall
 from contexts.medical_qa.application.tools import TOOL_SPECS, ToolBox
@@ -146,6 +148,34 @@ def test_doc_search_empty_hits():
     outcome = box.call("doc_search", {"query": "不存在的问题"})
     assert outcome.ok is True
     assert outcome.note == "empty"
+
+
+def test_doc_search_drops_low_score_dense_hits():
+    """模型自造的短 query 会命中「治疗 / 用药」这类泛词，工具侧单独设门槛把它挡掉。"""
+    weak = replace(make_hit("c1"), score=0.5, retriever="dense")
+    strong = replace(make_hit("c2"), score=0.7, retriever="dense")
+    box = make_box(retriever=StubRetriever([weak, strong]))
+    outcome = box.call("doc_search", {"query": "某病 治疗 用药"})
+    assert outcome.ok
+    assert len(outcome.evidence) == 1
+    assert outcome.evidence[0].detail.startswith("[1]")
+
+
+def test_doc_search_all_below_threshold_is_empty_not_error():
+    weak = replace(make_hit("c1"), score=0.4, retriever="dense")
+    box = make_box(retriever=StubRetriever([weak]))
+    outcome = box.call("doc_search", {"query": "某病"})
+    assert outcome.ok is True
+    assert outcome.note == "empty"
+
+
+def test_doc_search_keeps_bm25_fallback_hits():
+    """BM25 兜底的分数量纲不同，不套同一个门槛。"""
+    sparse = replace(make_hit("c1"), score=0.02, retriever="bm25")
+    box = make_box(retriever=StubRetriever([sparse]))
+    outcome = box.call("doc_search", {"query": "某病"})
+    assert outcome.ok
+    assert len(outcome.evidence) == 1
 
 
 def test_removed_tool_is_reported_as_unknown():
