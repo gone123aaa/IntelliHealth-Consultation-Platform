@@ -28,7 +28,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, Sequence
 
-from contexts.medical_qa.application.graph_recall import GraphRecall
+from contexts.medical_qa.application.followup import PageRequest
+from contexts.medical_qa.application.graph_recall import GraphRecall, RecallResult
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.graph.cypher import build_query
 from contexts.medical_qa.domain.graph.gate import REASON_UNANCHORED
@@ -58,6 +59,7 @@ class ToolOutcome:
         note: 失败原因或补充说明。
         evidence: 本次调用产生的证据。
         path: 图谱路径（template / nl2cypher），供管理端统计 agent 走没走图谱。
+        cypher: 本次实际执行的图谱语句（截断），供下一轮「再列 N 个」翻页复用。
     """
 
     text: str
@@ -65,6 +67,7 @@ class ToolOutcome:
     note: str | None = None
     evidence: tuple[Evidence, ...] = ()
     path: str | None = None
+    cypher: str | None = None
 
 
 class RetrieverLike(Protocol):
@@ -144,20 +147,6 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
             },
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "drug_producer",
-            "description": "查询某个药品的生产厂商。仅在用户明确问到厂家/生产商时使用；药名来自上一步的用药列表。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "drug": {"type": "string", "description": "药品标准名，例如「硝苯地平」。"},
-                },
-                "required": ["drug"],
-            },
-        },
-    },
 )
 
 
@@ -226,8 +215,6 @@ class ToolBox:
                 return self._nl2cypher(payload)
             if name == "doc_search":
                 return self._doc_search(payload)
-            if name == "drug_producer":
-                return self._drug_producer(payload)
         except DomainError as exc:
             logger.info("tool %s failed: %s", name, exc.code)
             return ToolOutcome(text=f"错误：{exc.user_message}", ok=False, note=exc.code)
@@ -237,6 +224,30 @@ class ToolBox:
         return ToolOutcome(text=f"错误：未知工具 {name}。", ok=False, note="unknown_tool")
 
     # --- 各工具 ---
+    def page(
+        self,
+        request: PageRequest,
+        *,
+        cypher: str,
+        history: Sequence[tuple[str, str]],
+    ) -> RecallResult | None:
+        """翻页：复用上一轮的语句换一页，不经过模型。
+
+        「再显示 5 种」的语义是「同一查询换一页」，没有需要模型判断的东西，
+        所以直接把这一页查出来返回（与 graph 模式同一条路）。
+
+        Args:
+            request: 翻页请求（offset / limit）。
+            cypher: 上一轮实际执行的语句。
+            history: 本次会话已有的轮次。
+
+        Returns:
+            翻页结果；无法翻页时 None，由调用方退回正常链路。
+        """
+        if self._recall is None or not cypher:
+            return None
+        return self._recall.page_saved(cypher, request, history=history)
+
     def _graph_template(self, args: Mapping[str, Any]) -> ToolOutcome:
         """按预定义关系查图谱。
 
@@ -275,7 +286,12 @@ class ToolBox:
                 ok=True,
                 note="empty",
             )
-        return ToolOutcome(text=result.text, evidence=result.evidence, path="template")
+        return ToolOutcome(
+            text=result.text,
+            evidence=result.evidence,
+            path="template",
+            cypher=result.cypher,
+        )
 
     def _nl2cypher(self, args: Mapping[str, Any]) -> ToolOutcome:
         """生成并执行只读 Cypher，并要求结果挂在实体上。
@@ -337,6 +353,7 @@ class ToolBox:
             text="图谱查询结果：" + result.text,
             evidence=result.evidence,
             path="nl2cypher",
+            cypher=result.cypher,
         )
 
     def _doc_search(self, args: Mapping[str, Any]) -> ToolOutcome:
@@ -372,35 +389,6 @@ class ToolBox:
             for index, hit in enumerate(hits, start=1)
         )
         return ToolOutcome(text="\n".join(lines), evidence=evidence)
-
-    def _drug_producer(self, args: Mapping[str, Any]) -> ToolOutcome:
-        """查询药品厂商。
-
-        这是唯一一个绕过 `GraphRecall` 的工具：它直接把 `DRUG_PRODUCER` 意图交给图谱端口。
-        单独留着它，是因为 A/B 实测里它是「药名 → 厂商」第二跳唯一稳定的入口
-        （见模块 docstring）。
-
-        Args:
-            args: 含 drug 的参数字典。
-
-        Returns:
-            厂商列表文本与图谱证据。
-        """
-        drug = str(args.get("drug") or "").strip()
-        if not drug:
-            return ToolOutcome(text="错误：缺少 drug 参数。", ok=False, note="missing_drug")
-        entity = Entity(name=drug, label=EntityLabel.DRUG)
-        result = self._graph.execute(build_query(Intent.DRUG_PRODUCER, entity, limit=self._limit))
-        if result.empty:
-            return ToolOutcome(text=f"图谱中没有「{drug}」的厂商信息。", ok=True, note="empty")
-        names = [str(row.get("name")) for row in result.rows if row.get("name")]
-        return ToolOutcome(
-            text=f"「{drug}」的厂商：{'、'.join(names)}",
-            evidence=(
-                Evidence(kind=EvidenceKind.GRAPH, title=drug, detail="药品-厂商"),
-            ),
-            path="template",
-        )
 
     def _entity_exists(self, name: str) -> bool:
         """实体是否在图谱里（按 name 精确匹配）。

@@ -44,7 +44,8 @@ SYSTEM = """你是大健康知识助手，可以调用工具查询知识图谱�
 工具选择规则（按问题类型判断，不要一律先查图谱）：
 1. 医药结构化问题（有哪些症状／药品／检查／忌口／科室、某个药能治哪些病）→ 先用 graph_template；
 2. 问「怎么治、怎么预防、为什么、有什么副作用、平时注意什么」→ 先用 doc_search 检索文献；
-3. 问厂家、生产商 → 用 drug_producer；药名来自前一步的用药列表，一次一个药；
+3. 问厂家、生产商 → 用 graph_template，`intent` 填 `DRUG_PRODUCER`、`entity` 填药名；
+   药名来自前一步的用药列表，一次一个药（这是「药品-厂商」这条关系的唯一入口）；
 4. 预定义关系表达不了、但图谱能回答 → 用 nl2cypher，一次就够；
 5. 工具回「实体不存在」「没通过校验」「结果未锚定」时，不要用同样的参数重试，改换工具或换名称；
 6. 文献没检索到相关片段时，改用图谱或 nl2cypher 再试一次；
@@ -171,6 +172,24 @@ class AgentExecutor:
         trace: list[ToolCall] = []
         evidence: list[Evidence] = []
         paths: list[str] = []
+        cyphers: list[str] = []
+
+        # 翻页不经过模型：「再显示 5 种」= 上一轮语句换一页，直接查出来返回
+        if ctx.page is not None and ctx.previous_cypher:
+            paged = self._toolbox.page(
+                ctx.page, cypher=ctx.previous_cypher, history=ctx.history
+            )
+            if paged is not None:
+                return self._answer(
+                    ctx,
+                    paged.text,
+                    paged.status,
+                    timings={"agent": _ms(started)},
+                    notes=[*notes, *paged.notes],
+                    evidence=paged.evidence,
+                    graph_path="template",
+                    cypher=paged.cypher,
+                )
 
         if self._llm is None or not getattr(self._llm, "available", False):
             return self._fallback_answer(ctx, notes + ["模型不可用，已回退到固定多跳编排"], started)
@@ -219,7 +238,7 @@ class AgentExecutor:
                 finished = True
                 break
 
-            messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes, paths))
+            messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes, paths, cyphers))
 
         if not finished:
             degraded = True
@@ -246,6 +265,7 @@ class AgentExecutor:
                     graph_path=graph_path,
                     gate=gate,
                     degraded=degraded,
+                    cypher=cyphers[-1] if cyphers else None,
                 )
 
         if any(not call.ok for call in trace):
@@ -262,6 +282,7 @@ class AgentExecutor:
             graph_path=graph_path,
             gate=gate,
             degraded=degraded,
+            cypher=cyphers[-1] if cyphers else None,
         )
 
     # --- 内部 ---
@@ -284,6 +305,7 @@ class AgentExecutor:
         evidence: list[Evidence],
         notes: list[str],
         paths: list[str],
+        cyphers: list[str],
     ) -> list[dict[str, Any]]:
         """执行本轮工具调用并构造回填给模型的消息。
 
@@ -294,6 +316,7 @@ class AgentExecutor:
             evidence: 累积的证据。
             notes: 累积的说明。
             paths: 累积的图谱路径（template / nl2cypher），用于写 graph_path。
+            cyphers: 累积的图谱语句，最后一条写进 meta.cypher 供下一轮翻页复用。
 
         Returns:
             追加到对话历史的消息列表（assistant + 若干 tool）。
@@ -316,6 +339,8 @@ class AgentExecutor:
                 note = outcome.note
                 if outcome.path:
                     paths.append(outcome.path)
+                if outcome.cypher:
+                    cyphers.append(outcome.cypher)
                 trace.append(
                     ToolCall(
                         tool=request.name,
@@ -401,6 +426,7 @@ class AgentExecutor:
         graph_path: str = "none",
         gate: str | None = None,
         degraded: bool = False,
+        cypher: str | None = None,
     ) -> Answer:
         """构造工具调用模式的 Answer。
 
@@ -415,6 +441,7 @@ class AgentExecutor:
             graph_path: 本次调用过的图谱路径（template / nl2cypher / none）。
             gate: 生成结果被锚定校验丢弃时的原因，其余情况为空。
             degraded: 是否降级（预算/步数耗尽、正文空用摘要代替、退回固定编排）。
+            cypher: 本轮实际执行过的最后一条图谱语句，供下一轮翻页复用。
 
         Returns:
             填好公共字段的 Answer。
@@ -432,6 +459,7 @@ class AgentExecutor:
             trace=tuple(trace or ()),
             graph_path=graph_path,
             gate=gate,
+            cypher=cypher,
         )
 
 

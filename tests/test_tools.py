@@ -68,10 +68,10 @@ def make_box(graph=None, retriever=None, planner=None, inspector=None) -> ToolBo
     )
 
 
-def test_specs_expose_four_tools():
+def test_specs_expose_three_tools():
     names = [spec["function"]["name"] for spec in TOOL_SPECS]
-    # 2026-12-04 试过删 drug_producer，A/B 退化，已恢复（见 tools.py 模块 docstring）
-    assert names == ["graph_template", "nl2cypher", "doc_search", "drug_producer"]
+    # 药品→厂商关系已写进 SYSTEM 提示词，工具随之收成三个（见 tools.py 模块 docstring）
+    assert names == ["graph_template", "nl2cypher", "doc_search"]
 
 
 def test_graph_template_returns_text_and_evidence():
@@ -149,22 +149,10 @@ def test_doc_search_empty_hits():
 
 
 def test_removed_tool_is_reported_as_unknown():
-    # 传一个不存在的工具名，要拿到明确提示而不是异常
-    outcome = make_box().call("does_not_exist", {})
+    # drug_producer 已删除（关系写进提示词）：模型若还按旧习惯调用，要拿到明确的未知工具提示
+    outcome = make_box().call("drug_producer", {"drug": "硝苯地平"})
     assert outcome.ok is False
     assert outcome.note == "unknown_tool"
-
-
-def test_drug_producer_returns_names():
-    outcome = make_box().call("drug_producer", {"drug": "硝苯地平"})
-    assert outcome.ok
-    assert "硝苯地平" in outcome.text
-
-
-def test_drug_producer_requires_drug():
-    outcome = make_box().call("drug_producer", {})
-    assert outcome.ok is False
-    assert outcome.note == "missing_drug"
 
 
 def test_nl2cypher_without_planner_is_error():

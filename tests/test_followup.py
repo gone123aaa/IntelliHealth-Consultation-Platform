@@ -20,6 +20,13 @@ def test_page_request_without_number_reuses_previous_limit():
     assert parse_page_request("还有吗", PREV) == PageRequest(offset=30, limit=30)
 
 
+def test_display_wording_counts_as_paging():
+    # 线上原话「再显示5种药」：2026-12-04 之前不在词表里，被当成新问题，
+    # 生成式查询把 5 当成 LIMIT，只取 5 条还答「无法再列」
+    assert parse_page_request("再显示5种药", PREV) == PageRequest(offset=30, limit=5)
+    assert parse_page_request("显示10个", PREV) == PageRequest(offset=30, limit=10)
+
+
 def test_second_page_continues_from_skip():
     first = page(PREV, 30, 30)
     assert parse_page_request("再列30个", first) == PageRequest(offset=60, limit=30)

@@ -241,9 +241,11 @@ class QAService:
         if looks_like_cypher(text):
             return Answer(text=CYPHER_INPUT_REPLY, status=AnswerStatus.INSUFFICIENT)
         # 「再列 N 个」是翻页，不是新问题：跳过改写，否则会被改写成另一个问句、
-        # 方向一错整条链都跟着错（2026-12-03 实况）
+        # 方向一错整条链都跟着错（2026-12-03 实况）。
+        # 2026-12-04 从「只有 graph」放宽到三种带图谱的模式：hybrid 与 agent 的
+        # 「再显示 5 种」原来被当成新问题，重新生成查询时模型把 5 当成了 LIMIT。
         page = None
-        if turns and parsed is Mode.GRAPH:
+        if turns and parsed in (Mode.GRAPH, Mode.HYBRID, Mode.AGENT):
             page = parse_page_request(text, previous_cypher)
         # 「再加上发烧」是叠加，不是新问题：拼上一轮的原文，别让模型改写
         addition = None

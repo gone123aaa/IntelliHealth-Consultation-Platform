@@ -212,6 +212,7 @@ class HybridExecutor:
                     intent=segment.intent,
                     blocked=True,
                     disputed=verdict.unsupported,
+                    cypher=segment.cypher,
                 )
 
             cited = cited_indices(text, len(hits))
@@ -228,6 +229,7 @@ class HybridExecutor:
             evidence=tuple(evidence),
             degraded=segment.failed or retrieval.degraded or not used_llm or not facts,
             intent=segment.intent,
+            cypher=segment.cypher,
         )
 
     # --- 内部 ---
@@ -334,6 +336,7 @@ class HybridExecutor:
         intent: str | None = None,
         blocked: bool = False,
         disputed: tuple[str, ...] = (),
+        cypher: str | None = None,
     ) -> Answer:
         """构造双路模式的 Answer。
 
@@ -366,6 +369,7 @@ class HybridExecutor:
             notes=tuple(dict.fromkeys(note for note in notes if note)),
             blocked=blocked,
             disputed=disputed,
+            cypher=cypher,
         )
 
 

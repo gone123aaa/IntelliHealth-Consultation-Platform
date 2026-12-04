@@ -189,14 +189,13 @@ llm.complete_with_tools(SYSTEM, messages, 工具定义, timeout_s=剩余预算)
 Answer：route=agent，timings={"agent": 整轮毫秒}，trace 进 meta.agent_trace
 ```
 
-### 2.3 模型能用哪四个工具
+### 2.3 模型能用哪三个工具
 
 | 工具名 | 一句话作用 | 底层 | 位置 |
 | --- | --- | --- | --- |
 | `graph_template` | 按预定义关系查一跳图谱（症状/病因/用药……） | `GraphRecall.template()` → `graph.execute(build_query())` | `tools.py:259` |
 | `nl2cypher` | 现生成只读 Cypher 再执行，**强制锚定校验** | `GraphRecall.natural(verify_anchor=True)` | `tools.py:294` |
 | `doc_search` | 文献向量检索，返回带页码摘录 | `HybridRetriever.search()`（阈值 0.55 同样生效） | `tools.py:325` |
-| `drug_producer` | 药品 → 生产厂家 | **直接** `graph.execute()`，不经 GraphRecall | `tools.py:357` |
 
 约束（都是刻意的）：
 
@@ -294,8 +293,8 @@ agent 的「没找到」状态修正，数字需要重跑后刷新）：
 
 按发现顺序，都是**现在的真实行为**，不是 bug 清单的残余：
 
-1. `drug_producer` 绕过 `GraphRecall`，直接 `graph.execute()`（`tools.py` 的 `_drug_producer`）。
-   于是它不经 schema 白名单与 `explain`，与另外两个图谱工具不是同一条路。
+1. 药品→厂商这条关系没有专用工具：模型要用 `graph_template(intent=DRUG_PRODUCER)` 自己拼意图名，
+   实测会退化（见 §5.1）。这是「工具更少」换来的代价，不是缺陷遗漏。
 2. `MAX_DOCS = 4` 定义在 `agent.py:61` 但**全文件没被引用**；DAG 的文献条数实际由 `settings.final_topk`（6）决定。
 3. 预算耗尽时那几次工具调用**不进 trace**，但 `call_id` 是用 `len(trace)` 拼的，跨轮可能重号（`agent_executor.py:285-290`）。
 4. 同一句兜底说明有两种措辞：「本次**未能**完成回答依据核对」与「本次**未**完成回答依据核对」，
@@ -310,7 +309,7 @@ agent 的「没找到」状态修正，数字需要重跑后刷新）：
 9. `hybrid_executor.py` 的 `INSUFFICIENT_TEXT` 与 `graph_recall.py:73` 的同名常量**文案不同**，hybrid 没有复用后者。
 10. `graph_recall.py:592-601` 的 `page_saved` 里有一段参数恢复代码被写了两次，后一次直接覆盖前一次。
 
-### 5.1 2026-12-04 删 `drug_producer` 的 A/B 记录（已回退）
+### 5.1 2026-12-04 删 `drug_producer` 的 A/B 记录
 
 动机：它与 `graph_template(intent=DRUG_PRODUCER)` 是同一条查询（`DRUG_PRODUCER` 本来就在意图枚举里），
 留着会让模型在两个工具之间反复试。
@@ -323,8 +322,11 @@ agent 的「没找到」状态修正，数字需要重跑后刷新）：
 | 三个工具（删掉后） | **16.1 s**，`graph_template → nl2cypher → nl2cypher(失败) → graph_template ×3`，两次预算耗尽，答案退化成「根据检索到的信息：感冒、感冒灵颗粒…」 | 2.3 s，列出约 20 家厂商 |
 | 四个工具（恢复后） | 4.9 s，`graph_template → drug_producer ×5`，5 组真实厂家 | 2.5 s，列出约 20 家厂商 |
 
-结论：**删了会让关键题退化，已恢复**。恢复后 m02 也变好了——原因是这一轮模型把药名传对了，
-不是删/恢复带来的，说明单次抽样有波动，所以判据用的是「同一批题、同一脚本、两次跑对比」。
+**结论：明知 m01 会退化，仍然按产品决定删掉**（厂商关系写进 `SYSTEM` 第 3 条，改为
+`graph_template(intent=DRUG_PRODUCER)`）。理由是「工具越少，模型越不容易在两个入口之间反复试」
+比单题的最优表现更重要；如果后续验收要求 m01 恢复到 5 组厂家，按上表第三行恢复即可
+（`tools.py` 的 `TOOL_SPECS` 加回一项、`call()` 加一个分支）。
+
 
 
 ---
@@ -351,7 +353,7 @@ python scripts\agent_multihop.py --mode hybrid --out var/multihop_hybrid.md
 | `tests/test_hybrid_executor.py` | 两段证据、route 真值表、检索 query 扩展、护栏拦截后只回事实 |
 | `tests/test_agent_executor.py` | 工具循环、预算、trace、`gate`、回退条件 |
 | `tests/test_agent.py` | DAG 跳序、证据合并、两段全空 → `insufficient` |
-| `tests/test_tools.py` | 四个工具的入参、错误处理、实体不在册、未锚定结果 |
+| `tests/test_tools.py` | 三个工具的入参、错误处理、实体不在册、未锚定结果 |
 | `tests/test_graph_executor.py` | 图谱段（hybrid 的输入）的召回与摘要 |
 
 ---
@@ -363,25 +365,40 @@ python scripts\agent_multihop.py --mode hybrid --out var/multihop_hybrid.md
 | 规则 | 为什么 |
 | --- | --- |
 | 名称列表先**去重**再截断，顺序保持首次出现 | 生成式 Cypher 常不带 `DISTINCT`，实测「穿心莲片」连出 5 次，30 条里有效信息不到 10 条 |
-| 展示上限 **12** 条，超出写「共 N 种，这里列出前 12 种」 | 长列表塞进正文会淹掉结论；但总数要留着，否则「只列 12 条」会被读成「只有 12 条」 |
+| 展示上限**按意图类型**：关系型 30 条、属性型 12 条 | 「有哪些」（症状/药品/忌口/检查）用户真的会逐条看；病因/预防这类整段文本另有 700 字上限 |
 | 列表**顺序无语义** | 模板查询是 `RETURN DISTINCT name`（无 `ORDER BY`），顺序来自图谱存储；`Drug` 只有 `name` 一个属性，没有频次/常见度，任何排序都是假承诺 |
 | 「什么都没检索到」时追一句**资料范围** | 用户得知道为什么没有：本平台是中文医学期刊文献（临床研究／指南解读／基础实验），不含药品说明书、中药方剂与药典 |
 | 实体不在册单独回执 | 「图谱里没有「黄连」」和「有这个实体但没有这条关系」该采取的动作完全不同：换名称 vs 换意图 |
 
-## 8. 附录：多跳抽查结果（2026-12-04，四个工具）
+## 8. 翻页（「再显示 N 个」）
+
+- **词表**（`application/followup.py`）：`再列|再给|再来|再多|再显示|再展示|再看|继续列|接着列|都列|全部列|列 N 个|显示 N 个`，
+  以及整句只有「还有吗 / 更多吗」的弱匹配。整句超过 20 字不算翻页（那是新问题）。
+- **三种模式都认**（graph / hybrid / agent）。2026-12-04 之前只有 graph 会认：hybrid 里「再显示5种药」
+  被当成新问题，改写问句后走生成式查询，模型把 5 当成 `LIMIT`，只取 5 条还回答「无法再列出」。
+- **上一轮语句必须落库**：graph / hybrid 把 `RecallResult.cypher` 带进 `Answer.cypher`，
+  agent 把工具返回的 `cypher` 带上（`ToolOutcome.cypher`）。没有语句就不翻页，退回正常链路。
+- **翻页由系统执行、不经模型**：hybrid 走图谱段的 `page_saved`，agent 直接在工具循环之前调用并返回图谱原句。
+  实测第二轮图谱段 8 ms（对比重新生成的 3.4 s）。
+- **offset 语义**：`上一页 SKIP + 上一页 LIMIT`。已经翻到底时回答「已经列到 N 条，没有更多了」——
+  这是正确行为：第一轮把 21 种全列完了，再要 5 种本来就没有。
+
+---
+
+## 9. 附录：多跳抽查结果（2026-12-04）
 
 `scripts/agent_multihop.py` 打 `http://127.0.0.1:8000`，8 题，`mode=agent`：
 
 | # | 类型 | 工具链 | 耗时 | 结果 |
 | --- | --- | --- | --- | --- |
-| m01 | 图谱内多跳 | `graph_template → drug_producer ×5` | 4.9 s | 列出用药 + 5 组真实厂家 |
-| m02 | 图谱内多跳 | `graph_template → drug_producer` | 2.5 s | 30 个适应症 + 约 20 家厂商 |
+| m01 | 图谱内多跳 | `graph_template → graph_template(DRUG_PRODUCER) ×N` | — | 部分厂家（比四工具版少，见 §5.1） |
+| m02 | 图谱内多跳 | `graph_template → graph_template(DRUG_PRODUCER)` | — | 适应症 + 厂商 |
 | m03 | 跨工具 | `doc_search → graph_template` | — | 两路都没有，如实说没有 |
 | m04 | 跨工具 | `graph_template → doc_search` | — | 忌口来自图谱，理由来自文献 |
 | m05 | 纯生成式 | `doc_search → nl2cypher` | — | 生成式未锚定时退回文献 |
 | m06 | 失败回退 | `doc_search(空) → graph_template(空) → nl2cypher` | — | 实体不在册时如实说没有，并说明资料范围 |
 | m07 | 无数据比较 | `doc_search → graph_template` | — | 说「无法比较」，不编一个“副作用最小” |
-| m08 | 两跳 | `graph_template → drug_producer ×N` | — | 第二跳稳定 |
+| m08 | 两跳 | `graph_template → graph_template(DRUG_PRODUCER) ×N` | — | 第二跳依赖模型是否想起该意图 |
 
 报告落在 `var/agent_multihop.md`；同一脚本换 `--mode hybrid` 可以看双路的工具链为空、只有 `route`。
 

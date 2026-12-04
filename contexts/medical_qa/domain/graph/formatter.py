@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
+from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent, IntentSpec
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -28,7 +28,22 @@ from contexts.medical_qa.domain.model import (
 )
 
 MAX_ITEMS = 12
+# 「有哪些」这类关系型问题，用户是真的会逐条看的：放宽到 30。
+# 属性型（病因/预防这类整段文本）仍然按 12 条/700 字的篇幅控制。
+LONG_LIST_ITEMS = 30
 MAX_PROPERTY_CHARS = 700
+
+
+def display_limit(spec: IntentSpec) -> int:
+    """按意图类型给出列表展示上限。
+
+    Args:
+        spec: 意图元数据。
+
+    Returns:
+        关系型意图返回 `LONG_LIST_ITEMS`，其余返回 `MAX_ITEMS`。
+    """
+    return LONG_LIST_ITEMS if spec.kind == "relation" else MAX_ITEMS
 
 
 def _clean(value: Any) -> str:
@@ -107,7 +122,7 @@ def format_answer(
     entity: Entity,
     result: GraphResult,
     *,
-    max_items: int = MAX_ITEMS,
+    max_items: int | None = None,
     total: int | None = None,
 ) -> Answer:
     """把图谱结果格式化为自然语言回答。
@@ -116,13 +131,16 @@ def format_answer(
         intent: 查询意图，决定使用关系模板还是属性模板。
         entity: 查询主体实体。
         result: 图谱查询结果。
-        max_items: 关系结果最多展示的条数。
+        max_items: 关系结果最多展示的条数；None 表示按意图类型取默认值
+            （关系型 30、属性型 12）。
         total: 这套关系的真实总条数（截断时由调用方另查）；None 表示未知。
 
     Returns:
         状态为 ok 的 Answer；结果为空或属性为空时返回 insufficient。
     """
     spec = SPECS[intent]
+    if max_items is None:
+        max_items = display_limit(spec)
     if result.empty:
         return _empty(entity, intent)
 

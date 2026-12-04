@@ -39,7 +39,12 @@ from contexts.medical_qa.domain.errors import (
     LLMUnavailableError,
 )
 from contexts.medical_qa.domain.graph.cypher import build_count, build_query
-from contexts.medical_qa.domain.graph.formatter import MAX_ITEMS, format_answer, relation_sentence
+from contexts.medical_qa.domain.graph.formatter import (
+    MAX_ITEMS,
+    display_limit,
+    format_answer,
+    relation_sentence,
+)
 from contexts.medical_qa.domain.graph.gate import (
     REASON_UNANCHORED,
     GateDecision,
@@ -906,8 +911,12 @@ class GraphRecall:
             capped = effective_limit(query.cypher) or self._limit
             total = self._probe_total(query) if len(names) >= capped else None
             total_count = total if total is not None and total > len(names) else len(names)
-            # 展示上限与模板路径共用 MAX_ITEMS（12）：长列表塞进正文只会淹掉结论
-            shown = list(names[:MAX_ITEMS])
+            # 展示上限按意图类型取：关系型 30、属性型 12（长列表塞进正文会淹掉结论）
+            try:
+                limit_for_intent = display_limit(SPECS[Intent(intent_value)])
+            except (ValueError, KeyError):
+                limit_for_intent = MAX_ITEMS
+            shown = list(names[:limit_for_intent])
             text = self._phrased_text(
                 intent_value,
                 name,
