@@ -48,6 +48,15 @@ _JUDGE_SYSTEM = (
     "只看答案是否覆盖了参考里的关键事实，不评价文风；答案超出参考但正确的部分不扣分。"
 )
 
+# 每个模式承诺的证据类型：分母只算它「该答」的题，None 表示不设限
+MODE_SCOPE: dict[str, set[str] | None] = {
+    "rag": {"document"},
+    "graph": {"graph"},
+    "hybrid": None,
+    "agent": None,
+    "auto": None,
+}
+
 
 def load_set(path: Path) -> list[dict]:
     """读取黄金集。
@@ -251,10 +260,21 @@ def summarize(rows: list[dict], items: list[dict], modes: list[str]) -> list[dic
     summary: list[dict] = []
     for mode in modes:
         subset = [row for row in rows if row["mode"] == mode]
+        # 分母要按「这个模式承诺的证据类型」算：把「期望图谱」的题放进 rag 的分母，
+        # 会得出「rag 检索很差」的结论，而真正的原因是这些题它结构上就答不了
+        scope = MODE_SCOPE.get(mode)
+        scoped = [
+            row for row in subset if scope is None or (expect_by_id.get(row["qid"], set()) & scope)
+        ]
         hits = sum(
             1
             for row in subset
             if expect_by_id.get(row["qid"]) and set(row["kinds"]) & expect_by_id[row["qid"]]
+        )
+        scoped_hits = sum(
+            1
+            for row in scoped
+            if set(row["kinds"]) & expect_by_id.get(row["qid"], set())
         )
         answered = sum(1 for row in subset if row["status"] in ("ok", "degraded"))
         cited = sum(1 for row in subset if row["citation_ok"])
@@ -270,6 +290,8 @@ def summarize(rows: list[dict], items: list[dict], modes: list[str]) -> list[dic
                 "mode": mode,
                 "n": len(subset),
                 "hit": percent(hits, len(subset)),
+                "scope_n": len(scoped),
+                "scoped": percent(scoped_hits, len(scoped)) if scoped else "—",
                 "answered": percent(answered, len(subset)),
                 "citation": percent(cited, len(subset)),
                 "degraded": percent(degraded, len(subset)),
@@ -308,12 +330,13 @@ def render_report(summary: list[dict], rows: list[dict], items: list[dict]) -> s
         "",
         "## 指标对比",
         "",
-        "| 模式 | 证据命中率 | 有效回答率 | 引用有效率 | 降级率 | 关键事实 | 判分 | 拒答正确 | P50(ms) | P95(ms) | 平均工具调用 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 模式 | 证据命中率（全题） | 本模式承诺范围 | 有效回答率 | 引用有效率 | 降级率 | 关键事实 | 判分 | 拒答正确 | P50(ms) | P95(ms) | 平均工具调用 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in summary:
         lines.append(
-            f"| `{row['mode']}` | {row['hit']} | {row['answered']} | {row['citation']} | "
+            f"| `{row['mode']}` | {row['hit']} | {row['scoped']}（{row['scope_n']} 题） | "
+            f"{row['answered']} | {row['citation']} | "
             f"{row['degraded']} | {row['facts']} | {row['judge']} | {row['refuse']} | "
             f"{int(row['p50'])} | {row['p95']} | {row['avg_tools']} |"
         )
@@ -345,6 +368,9 @@ def render_report(summary: list[dict], rows: list[dict], items: list[dict]) -> s
     lines += [
         "",
         "> ✅ 表示证据类型命中期望；`·` 表示未命中。时延为服务端 elapsed_ms。",
+        "> `证据命中率（全题）` 的分母是全部题目；`本模式承诺范围` 只算该模式承诺的证据类型",
+        "> （rag 只算期望文献的题、graph 只算期望图谱的题，hybrid/agent 不设限）。",
+        "> 看单一模式的检索能力请用后者，全题口径会把「结构上答不了」的题算成「检索失败」。",
         "> `关键事实` 是答案里出现 key_facts 的比例（字符串包含，宽松）；`判分` 是 LLM 对照 reference 的 0–1 分；",
         "> `拒答正确` 只在「知识库外」题目上统计，口径是 status 为 insufficient/error 或明确说明没有依据。",
         "> 证据命中率只判断「有没有取到期望类型的证据」，不判断答案医学正确——后者由判分与人工抽检负责。",
