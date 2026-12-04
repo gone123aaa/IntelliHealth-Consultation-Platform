@@ -71,7 +71,7 @@ class StubPlanner:
         self.query = query
         self.calls = 0
 
-    def generate(self, question: str, *, name=None, hint=None) -> GraphQuery:
+    def generate(self, question: str, *, name=None, names=None, hint=None) -> GraphQuery:
         self.calls += 1
         if isinstance(self.query, Exception):
             raise self.query

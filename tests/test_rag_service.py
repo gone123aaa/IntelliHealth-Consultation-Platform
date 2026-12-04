@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contexts.medical_qa.application.rag_service import RagAnswerService
-from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
+from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
 from contexts.medical_qa.domain.model import AnswerStatus, DocumentChunk, DocumentHit, Route
 from contexts.medical_qa.domain.rag.retriever import RetrievalResult
 from tests.fake_ports import FakeLLM
@@ -31,27 +31,50 @@ def make_hit(chunk_id: str = "c1", text: str | None = None, page: int = 2) -> Do
     )
 
 
-# --- fact guard ---
+# --- fact guardrail（按指导 §13.1：第二次模型调用核查） ---
+
+
+class VerdictLLM(FakeLLM):
+    """按系统提示词分流：事实核查返回给定 JSON，其余返回正文。"""
+
+    def __init__(self, answer: str, verdict: str, **kwargs) -> None:
+        super().__init__(answer, **kwargs)
+        self.verdict = verdict
+
+    def complete(self, system, user, *, temperature=None, timeout_s=None):
+        if "事实核查" in system:
+            self.prompts.append((system, user))
+            return self.verdict
+        return super().complete(system, user, temperature=temperature, timeout_s=timeout_s)
+
+
+GROUNDED = '{"grounded": true, "unsupported": [], "reason": "都有依据"}'
+UNGROUNDED = '{"grounded": false, "unsupported": ["可以手术根治"], "reason": "资料未提"}'
+EMPTY = '{"grounded": true, "unsupported": [], "reason": "无上下文"}'
+
+
 def test_grounded_answer_has_no_note():
-    report = check_grounding(
-        "高血压患者应限制食盐摄入，每日不超过五克。",
-        ["高血压患者应限制食盐摄入，每日不超过五克，并保持规律运动。"],
-    )
+    guardrail = FactGuardrail(VerdictLLM("正文", GROUNDED))
+    report = guardrail.check("高血压患者应限制食盐摄入。", "高血压患者应限制食盐摄入，并保持规律运动。")
+    assert report.grounded is True
     assert report.note is None
-    assert report.covered_ratio > 0.5
 
 
 def test_fabricated_sentence_is_flagged():
-    report = check_grounding(
-        "高血压可以通过手术彻底根治并且永不复发。",
-        ["高血压患者应限制食盐摄入，并保持规律运动。"],
-    )
+    guardrail = FactGuardrail(VerdictLLM("正文", UNGROUNDED))
+    report = guardrail.check("高血压可以通过手术彻底根治。", "高血压患者应限制食盐摄入。")
+    assert report.grounded is False
+    assert report.unsupported == ("可以手术根治",)
     assert report.note
-    assert report.unsupported
 
 
-def test_empty_context_is_not_supported():
-    assert check_grounding("任意回答内容。", []).note
+def test_empty_context_passes_without_calling_model():
+    llm = VerdictLLM("正文", EMPTY)
+    report = FactGuardrail(llm).check("任意回答内容。", "")
+    # 没有参考资料就无从核查：按指导降级为放行，且不该再调一次模型
+    assert report.grounded is True
+    assert report.note is None
+    assert llm.prompts == []
 
 
 # --- rag service ---
@@ -88,7 +111,9 @@ def test_rag_degrades_when_llm_raises():
 
 
 def test_rag_appends_grounding_note_for_unsupported_claims():
-    llm = FakeLLM("高血压需要长期服用进口特效药才能控制，并且可以完全治愈[1]。")
+    llm = VerdictLLM(
+        "高血压需要长期服用进口特效药才能控制，并且可以完全治愈[1]。", UNGROUNDED
+    )
     service = RagAnswerService(StubRetriever([make_hit()]), llm)
     answer = service.answer("高血压能治好吗")
     assert "未能" in answer.text
@@ -155,7 +180,7 @@ def test_grounding_check_crash_does_not_block(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("checker exploded")
 
-    monkeypatch.setattr("contexts.medical_qa.application.rag_service.check_grounding", boom)
+    monkeypatch.setattr(FactGuardrail, "check", boom)
     service = RagAnswerService(StubRetriever([make_hit()]), FakeLLM("高血压患者应限制食盐[1]。"))
     answer = service.answer("高血压平时要注意什么")
     assert answer.status is AnswerStatus.OK

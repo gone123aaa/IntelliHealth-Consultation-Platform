@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from typing import Sequence
 
 from contexts.medical_qa.domain.errors import InvalidQueryError, LLMUnavailableError
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA
@@ -25,6 +26,44 @@ SCHEMA_PROMPT = MEDICAL_GRAPH_SCHEMA.prompt()
 
 _CODE_BLOCK = re.compile(r"```(?:cypher)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _CYPHER_START = re.compile(r"\b(MATCH|OPTIONAL\s+MATCH|WITH|RETURN|UNWIND)\b", re.IGNORECASE)
+# 实体参数：$name（旧的单个）与 $name1…$nameK（多实体）
+_ENTITY_PARAM = re.compile(r"\$name(\d*)")
+
+# 一次最多注入几个实体参数：两个够做交集，三个够做「A 和 B 都伴 C」这类
+MAX_ENTITIES = 3
+
+
+def bind_entity_params(cypher: str, pool: Sequence[str]) -> dict[str, str]:
+    """把语句里的 `$nameK` 绑定到本轮链接到的实体名。
+
+    这同时就是参数白名单：模型写了没注入过的 `$name3` 会在这里被拒，
+    不会带着空参数进数据库。
+
+    Args:
+        cypher: 已通过只读校验的语句。
+        pool: 本轮可用的实体名，按链接顺序。
+
+    Returns:
+        参数名 → 实体名；兼容旧的单个 `$name`（取第一个实体）。
+
+    Raises:
+        InvalidQueryError: 用了实体参数但没有实体，或下标超出可用个数。
+    """
+    bound: dict[str, str] = {}
+    for suffix in _ENTITY_PARAM.findall(cypher):
+        key = f"name{suffix}"
+        if not pool:
+            raise InvalidQueryError(f"cypher uses ${key} but no entity was resolved")
+        if suffix:
+            index = int(suffix)
+            if not 1 <= index <= len(pool):
+                raise InvalidQueryError(
+                    f"cypher uses ${key} but only {len(pool)} entities were resolved"
+                )
+            bound[key] = pool[index - 1]
+        else:
+            bound[key] = pool[0]
+    return bound
 
 
 def extract_cypher(text: str) -> str:
@@ -88,13 +127,15 @@ class NL2Cypher:
         question: str,
         *,
         name: str | None = None,
+        names: Sequence[str] = (),
         hint: str | None = None,
     ) -> GraphQuery:
         """为问题生成一条已校验的只读查询。
 
         Args:
             question: 用户问题。
-            name: 可选的实体名，注入为 $name 参数。
+            name: 单个实体名（旧调用方用），注入为 `$name`。
+            names: 本轮链接到的全部实体名，注入为 `$name1…$nameK`（最多 3 个）。
             hint: 上一次失败的报错原文；重试时拼进提示词帮助模型自我修正。
 
         Returns:
@@ -102,11 +143,15 @@ class NL2Cypher:
 
         Raises:
             LLMUnavailableError: 模型调用失败。
-            InvalidQueryError: 输出无法解析、校验失败，或使用了 $name 却未提供实体名。
+            InvalidQueryError: 输出无法解析、校验失败，或用了没注入过的实体参数。
         """
+        pool = [item for item in names if item] if names else ([name] if name else [])
         user = f"问题：{question}"
-        if name:
-            user += f"\n可用的实体名参数 $name = {name}"
+        if pool:
+            listed = "；".join(
+                f"$name{index + 1} = {value}" for index, value in enumerate(pool[:MAX_ENTITIES])
+            )
+            user += f"\n可用的实体名参数：{listed}"
         if hint:
             user += f"\n\n上一次生成的查询被拒绝，原因：{hint}\n请修正后重新只输出一段 Cypher。"
         try:
@@ -118,8 +163,5 @@ class NL2Cypher:
 
         cypher = prepare(extract_cypher(raw), limit=self._limit)
         params: dict[str, object] = {"limit": self._limit}
-        if "$name" in cypher:
-            if not name:
-                raise InvalidQueryError("cypher uses $name but no entity was resolved")
-            params["name"] = name
+        params.update(bind_entity_params(cypher, pool))
         return GraphQuery(cypher=cypher, params=params, intent="NL2CYPHER")

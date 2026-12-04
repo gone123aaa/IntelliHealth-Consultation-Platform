@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from contexts.medical_qa.domain.errors import InvalidQueryError
-from contexts.medical_qa.domain.graph.verification import extract_names, verify_schema
+from contexts.medical_qa.domain.errors import InvalidQueryError, ShapeRejectedError
+from contexts.medical_qa.domain.graph.verification import (
+    extract_names,
+    verify_anchor_shape,
+    verify_schema,
+)
 from contexts.medical_qa.domain.model import GraphSchema
 
 SCHEMA = GraphSchema(
@@ -126,3 +130,29 @@ def test_unknown_property_is_rejected():
 
 def test_property_on_unlabelled_alias_is_not_checked():
     verify_schema("MATCH (d:Disease {name: $name}) RETURN d.主治 AS name", SCHEMA)
+
+# --- V10 多实体形状 ---
+
+INTERSECTION = (
+    "MATCH (d:Disease)-[:has_symptom]->(s1:Symptom {name: $name1}),"
+    " (d)-[:has_symptom]->(s2:Symptom {name: $name2})"
+    " RETURN d.name AS name"
+)
+COMPARISON = (
+    "MATCH (a:Disease {name: $name1}), (b:Disease {name: $name2})"
+    " RETURN a.name AS name"
+)
+
+
+def test_intersection_shape_passes():
+    verify_anchor_shape(INTERSECTION, 2)
+
+
+def test_two_disjoint_matches_are_rejected():
+    # 灰度首轮那 2 道「A 和 B」比较题就是这种形状：两个互不相干的 MATCH
+    with pytest.raises(ShapeRejectedError):
+        verify_anchor_shape(COMPARISON, 2)
+
+
+def test_single_anchor_skips_shape_check():
+    verify_anchor_shape(COMPARISON, 1)

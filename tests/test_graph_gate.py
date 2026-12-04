@@ -16,6 +16,7 @@ from contexts.medical_qa.application.executor.graph_executor import (
 )
 from contexts.medical_qa.domain.graph.gate import (
     REASON_INTENT_ANCHOR,
+    REASON_MULTI_ANCHOR,
     REASON_NO_ANCHOR,
     REASON_NO_GRAPH_INTENT,
     REASON_RESULT_NOT_ANCHORED,
@@ -119,7 +120,7 @@ class FakePlanner:
         self.script = list(script)
         self.calls: list[tuple[str, str | None, str | None]] = []
 
-    def generate(self, question: str, *, name=None, hint=None) -> GraphQuery:
+    def generate(self, question: str, *, name=None, names=None, hint=None) -> GraphQuery:
         self.calls.append((question, name, hint))
         item = self.script.pop(0)
         if isinstance(item, Exception):
@@ -152,11 +153,13 @@ def test_intent_anchor_is_allowed():
     assert decision.anchors == (GAO,)
 
 
-def test_two_anchors_without_graph_intent_are_blocked():
-    # 灰度首轮实测：这类比较题会被 NL2Cypher 答成「糖尿病、高血压」，所以多锚点不再放行
+def test_two_anchors_are_allowed_with_multi_anchor_reason():
+    # 2026-12-04 起：多锚点不再一票否决，交给生成 + 形状校验（V10）与逐锚点锚定；
+    # 灰度首轮那 2 道「A 和 B」比较题会在形状校验那步被丢掉
     decision = decide(Intent.OPEN_QUESTION, [GAO, TANG])
-    assert decision.allowed is False
-    assert decision.reason == REASON_NO_GRAPH_INTENT
+    assert decision.allowed is True
+    assert decision.reason == REASON_MULTI_ANCHOR
+    assert decision.anchors == (GAO, TANG)
 
 
 def test_single_anchor_open_question_is_blocked():

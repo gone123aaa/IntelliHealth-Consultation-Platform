@@ -28,10 +28,11 @@ from contexts.medical_qa.domain.model import GraphSchema
 # NL2Cypher 的行为约束：只读、参数化、必须带 LIMIT 与 AS name
 _RULES = """规则：
 1. 只允许 MATCH / OPTIONAL MATCH / WHERE / WITH / RETURN / ORDER BY / LIMIT，禁止任何写操作。
-2. 用户提到的实体名用参数 $name 传入，不要拼字符串。
+2. 用户提到的实体名用参数传入：单个实体用 $name1，多个实体用 $name1、$name2…；禁止把实体名拼成字符串。
 3. 必须包含 LIMIT，最多 {limit} 条。
 4. RETURN 里返回的名称统一写成 `AS name`，便于程序读取。
-5. 只输出一段 Cypher，不要解释，不要 Markdown。"""
+5. 只输出一段 Cypher，不要解释，不要 Markdown。
+6. 问题里的多个实体要求「同时满足」时，把它们连到同一个变量上（交集）；不要写成两个互不相干的 MATCH。"""
 
 # 声明里给模型看的「(列表)」标注，比对属性名时要剥掉
 _LIST_SUFFIX = "(列表)"

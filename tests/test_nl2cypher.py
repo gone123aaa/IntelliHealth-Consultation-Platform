@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 
 from contexts.medical_qa.domain.errors import InvalidQueryError, LLMUnavailableError, UnsafeQueryError
-from contexts.medical_qa.domain.graph.nl2cypher import NL2Cypher, extract_cypher
+from contexts.medical_qa.domain.graph.nl2cypher import (
+    NL2Cypher,
+    bind_entity_params,
+    extract_cypher,
+)
 from tests.fake_ports import FakeLLM
 
 
@@ -47,3 +51,29 @@ def test_generate_wraps_llm_failure():
     llm = FakeLLM(raises=RuntimeError("401 Unauthorized"))
     with pytest.raises(LLMUnavailableError):
         NL2Cypher(llm).generate("高血压是什么", name="高血压")
+
+def test_entity_params_are_bound_by_index():
+    # 多实体：$name1 / $name2 分别绑定到第一个、第二个实体
+    bound = bind_entity_params(
+        "MATCH (a:Disease {name: $name1})-[:has_symptom]->(s:Symptom {name: $name2}) "
+        "RETURN a.name AS name",
+        ["腹痛", "发热"],
+    )
+    assert bound == {"name1": "腹痛", "name2": "发热"}
+
+
+def test_legacy_single_name_still_binds():
+    assert bind_entity_params("MATCH (d {name: $name}) RETURN d.name", ["腹痛"]) == {
+        "name": "腹痛"
+    }
+
+
+def test_param_index_beyond_resolved_entities_is_rejected():
+    with pytest.raises(InvalidQueryError) as exc:
+        bind_entity_params("MATCH (d {name: $name2}) RETURN d.name", ["腹痛"])
+    assert "only 1 entities" in str(exc.value)
+
+
+def test_entity_param_without_entity_is_rejected():
+    with pytest.raises(InvalidQueryError):
+        bind_entity_params("MATCH (d {name: $name1}) RETURN d.name", [])

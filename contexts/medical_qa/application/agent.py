@@ -27,7 +27,7 @@ from contexts.medical_qa.domain.errors import DomainError, GraphUnavailableError
 from contexts.medical_qa.domain.graph.cypher import build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
+from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
 from contexts.medical_qa.domain.intent.classifier import Classification
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import (
@@ -122,6 +122,7 @@ class MultiHopAgent:
         self._llm = llm
         self._graph_limit = graph_limit
         self._doc_top_k = doc_top_k
+        self._guardrail = FactGuardrail(llm)
         self._app = self._build_graph()
 
     # --- LangGraph 编排 ---
@@ -414,9 +415,9 @@ class MultiHopAgent:
         notes: list[str] = []
         if check.invalid:
             notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注")
-        report = check_grounding(
+        report = self._guardrail.check(
             text,
-            [fact["text"] for fact in facts] + [hit.chunk.text for hit in documents],
+            "\n\n".join([fact["text"] for fact in facts] + [hit.chunk.text for hit in documents]),
         )
         if report.note:
             notes.append(report.note)

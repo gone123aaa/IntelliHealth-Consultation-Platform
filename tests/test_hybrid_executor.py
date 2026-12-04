@@ -174,7 +174,9 @@ def test_grounding_check_crash_does_not_block_fusion(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("checker exploded")
 
-    monkeypatch.setattr("contexts.medical_qa.application.executor.hybrid_executor.check_grounding", boom)
+    from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
+
+    monkeypatch.setattr(FactGuardrail, "check", boom)
     executor = make_reported(GOOD_SEGMENT, ReportedRetriever([make_hit()]))
     answer = executor.run(ctx())
     assert answer.status is AnswerStatus.OK

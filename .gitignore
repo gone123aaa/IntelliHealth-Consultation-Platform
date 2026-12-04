@@ -52,3 +52,7 @@ frontend/*.tsbuildinfo
 .claude/
 .DS_Store
 Thumbs.db
+
+# 客户原始 Word 文档不进仓库（正文已提取到 docs/_extracted）
+docs/*.doc
+docs/*.docx

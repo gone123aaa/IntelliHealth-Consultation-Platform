@@ -108,7 +108,7 @@ class FakePlanner:
         self.script = list(script)
         self.calls: list[tuple[str, str | None, str | None]] = []
 
-    def generate(self, question: str, *, name=None, hint=None) -> GraphQuery:
+    def generate(self, question: str, *, name=None, names=None, hint=None) -> GraphQuery:
         self.calls.append((question, name, hint))
         item = self.script.pop(0)
         if isinstance(item, Exception):

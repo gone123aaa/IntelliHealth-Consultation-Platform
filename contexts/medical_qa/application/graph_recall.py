@@ -36,18 +36,20 @@ from contexts.medical_qa.domain.errors import (
     GraphUnavailableError,
     InvalidQueryError,
     LLMUnavailableError,
+    ShapeRejectedError,
 )
 from contexts.medical_qa.domain.graph.cypher import build_count, build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer, relation_sentence
 from contexts.medical_qa.domain.graph.gate import (
     REASON_RESULT_NOT_ANCHORED,
+    REASON_SHAPE_REJECTED,
     GateDecision,
     build_anchor_probe,
     build_name_probe,
     decide,
 )
 from contexts.medical_qa.domain.graph.schema import MEDICAL_GRAPH_SCHEMA, DriftTracker
-from contexts.medical_qa.domain.graph.verification import verify_schema
+from contexts.medical_qa.domain.graph.verification import verify_anchor_shape, verify_schema
 from contexts.medical_qa.domain.graph.validator import effective_limit, page, set_limit
 from contexts.medical_qa.domain.intent.classifier import Classification, IntentClassifier
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
@@ -74,6 +76,7 @@ FAILED_TEXT = "知识图谱暂时不可用，请稍后再试。"
 NL2CYPHER_FAILED_TEXT = "未能构造出有效的图谱查询，请换一种问法。"
 # 资格门槛拦下时给用户的话：承认边界，并指一条能继续走的路
 GATE_BLOCKED_TEXT = "知识图谱中没有与这个问题直接对应的关系，建议换到「双路」或「文献」查看。"
+SHAPE_REJECTED_TEXT = "图谱里无法把多个实体放在一起做比较。可以分别问「糖尿病有什么症状」「高血压有什么症状」，或换到「双路」「文献」查看。"
 ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
@@ -91,13 +94,19 @@ class PlannerLike(Protocol):
     """NL2Cypher 生成器的最小接口。"""
 
     def generate(
-        self, question: str, *, name: str | None = None, hint: str | None = None
+        self,
+        question: str,
+        *,
+        name: str | None = None,
+        names: Sequence[str] = (),
+        hint: str | None = None,
     ) -> GraphQuery:
         """生成一条已通过只读校验的查询。
 
         Args:
             question: 用户问题。
-            name: 实体名，注入为 $name。
+            name: 单个实体名（旧调用方），注入为 $name。
+            names: 本轮全部实体名，注入为 $name1…$nameK。
             hint: 上次失败的报错原文。
 
         Returns:
@@ -695,7 +704,9 @@ class GraphRecall:
             LLMUnavailableError: 模型不可用。
         """
         started = time.perf_counter()
-        result, _ = self._generate_and_execute(question, name, None, self._schema(None))
+        result, _ = self._generate_and_execute(
+            question, [name] if name else [], None, self._schema(None)
+        )
         timings = {"graph": _ms(started)}
         names = _names(result)
         if not names:
@@ -808,19 +819,24 @@ class GraphRecall:
         Returns:
             召回结果。
         """
-        name = question.entities[0].name if question.entities else None
+        entity_names = [entity.name for entity in question.entities]
+        name = entity_names[0] if entity_names else None
         schema = self._schema(notes)
         started = time.perf_counter()
         last_error: str | None = None
+        last_exc: DomainError | None = None
 
         for _attempt in range(1 + self._max_retry):
             try:
-                result, query = self._generate_and_execute(ctx.text, name, last_error, schema)
+                result, query = self._generate_and_execute(
+                    ctx.text, entity_names, last_error, schema, len(decision.anchors)
+                )
             except GraphUnavailableError as exc:
                 logger.warning("nl2cypher execution failed: %s", exc.detail)
                 return self._failed(timings, "知识图谱查询失败")
             except (InvalidQueryError, LLMUnavailableError) as exc:
                 last_error = exc.detail or exc.user_message
+                last_exc = exc
                 logger.info("nl2cypher attempt rejected: %s", last_error)
                 continue
 
@@ -904,6 +920,18 @@ class GraphRecall:
             )
 
         timings["graph"] = _ms(started)
+        if isinstance(last_exc, ShapeRejectedError):
+            # 形状不对是多实体题特有的失败：说清「比较题答不了」，别让它伪装成
+            # 「未能构造查询」
+            return RecallResult(
+                text=SHAPE_REJECTED_TEXT,
+                timings=timings,
+                notes=tuple(notes),
+                status=AnswerStatus.INSUFFICIENT,
+                intent=intent_value,
+                path="nl2cypher",
+                gate=REASON_SHAPE_REJECTED,
+            )
         return RecallResult(
             text=NL2CYPHER_FAILED_TEXT,
             timings=timings,
@@ -917,15 +945,21 @@ class GraphRecall:
         )
 
     def _generate_and_execute(
-        self, question: str, name: str | None, hint: str | None, schema: GraphSchema
+        self,
+        question: str,
+        entity_names: Sequence[str],
+        hint: str | None,
+        schema: GraphSchema,
+        anchor_count: int = 0,
     ) -> tuple[GraphResult, GraphQuery]:
-        """生成 → 结构校验 → 预演 → 执行（唯一的生成式查询实现）。
+        """生成 → 结构校验 → 形状校验 → 预演 → 执行（唯一的生成式查询实现）。
 
         Args:
             question: 用户问题。
-            name: 实体名，注入为 `$name`。
+            entity_names: 本轮链接到的实体名，注入为 `$name1…$nameK`。
             hint: 上次失败的报错原文，用于修正重试。
             schema: 结构白名单。
+            anchor_count: 锚点数；≥2 时额外做形状校验（V10）。
 
         Returns:
             (查询结果, 实际执行的查询)，后者供前端折叠回显与截断探测复用。
@@ -933,12 +967,14 @@ class GraphRecall:
         Raises:
             LLMUnavailableError: 未注入生成器或模型不可用。
             InvalidQueryError: 生成结果未通过校验。
+            ShapeRejectedError: 多实体没有连到同一个变量。
             GraphUnavailableError: 图谱不可用。
         """
         if self._planner is None:
             raise LLMUnavailableError("未注入 NL2Cypher 生成器")
-        query = self._planner.generate(question, name=name, hint=hint)
+        query = self._planner.generate(question, names=entity_names, hint=hint)
         verify_schema(query.cypher, schema)
+        verify_anchor_shape(query.cypher, anchor_count)
         if self._inspector is not None:
             self._inspector.explain(query)
         return self._graph.execute(query), query

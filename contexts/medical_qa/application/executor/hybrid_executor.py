@@ -25,7 +25,7 @@ from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.executor.graph_executor import GraphSegment, SegmenterLike
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
+from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -81,6 +81,7 @@ class HybridExecutor:
         *,
         doc_top_k: int = 6,
         evidence_limit: int = 3,
+        guardrail: FactGuardrail | None = None,
     ) -> None:
         """装配执行器依赖。
 
@@ -96,6 +97,7 @@ class HybridExecutor:
         self._llm = llm
         self._doc_top_k = doc_top_k
         self._evidence_limit = evidence_limit
+        self._guardrail = guardrail or FactGuardrail(llm)
 
     def apply_overrides(self, *, doc_top_k: int | None = None) -> None:
         """在线更新文献段条数（管理端配置热改）。
@@ -240,7 +242,7 @@ class HybridExecutor:
             check = sanitize_citations(text, len(hits))
             if check.invalid:
                 notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注")
-            report = check_grounding(text, [facts, *[hit.chunk.text for hit in hits]])
+            report = self._guardrail.check(text, "\n\n".join([facts, *[hit.chunk.text for hit in hits]]))
             if report.note:
                 notes.append(report.note)
             return check.text, True

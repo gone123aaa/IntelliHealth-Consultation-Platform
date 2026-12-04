@@ -82,6 +82,17 @@ class InvalidQueryError(DomainError):
     user_message = "该问题无法执行，请换一种问法。"
 
 
+class ShapeRejectedError(InvalidQueryError):
+    """生成的查询形状不对：多实体没有连到同一个变量。
+
+    与普通 `InvalidQueryError` 分开，是为了让调用方在重试仍失败时给出
+    「这类比较题图谱答不了」的专门文案，而不是笼统的「未能构造查询」。
+    """
+
+    code = "shape_rejected"
+    user_message = "图谱里无法把多个实体放在一起比较，建议分别提问。"
+
+
 class UnsafeQueryError(DomainError):
     """查询包含写操作、多语句、注释等被禁止的内容。"""
 

@@ -21,7 +21,7 @@ from typing import Protocol, Sequence
 from contexts.medical_qa.application.context import transcript
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.guardrail.fact_guard import check_grounding
+from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -76,6 +76,7 @@ class RagAnswerService:
         *,
         top_k: int = 6,
         evidence_limit: int = 3,
+        guardrail: FactGuardrail | None = None,
     ) -> None:
         """初始化开放式问答用例。
 
@@ -84,11 +85,13 @@ class RagAnswerService:
             llm: 大模型端口，None 表示只做资料摘录。
             top_k: 检索条数。
             evidence_limit: 默认证据条数。
+            guardrail: 事实护栏；不传则用当前模型新建一个。
         """
         self._retriever = retriever
         self._llm = llm
         self._top_k = top_k
         self._evidence_limit = evidence_limit
+        self._guardrail = guardrail or FactGuardrail(llm)
 
     def answer(self, question: str, history: Sequence[tuple[str, str]] = ()) -> Answer:
         """回答一个开放式问题。
@@ -192,8 +195,7 @@ class RagAnswerService:
         )
 
     # --- 内部 ---
-    @staticmethod
-    def _apply_checks(text: str, hits: Sequence[DocumentHit], notes: list[str]) -> str:
+    def _apply_checks(self, text: str, hits: Sequence[DocumentHit], notes: list[str]) -> str:
         """清洗引用并核对依据（需求 12.5）。
 
         检查过程本身失败**不得阻断问答**：吞掉异常，改为在 notes 里说明「未能核对」。
@@ -212,7 +214,7 @@ class RagAnswerService:
             text = check.text
             if check.invalid:
                 notes.append(f"已移除 {len(check.invalid)} 处无效的文献引用标注。")
-            report = check_grounding(text, [hit.chunk.text for hit in hits])
+            report = self._guardrail.check(text, "\n\n".join(hit.chunk.text for hit in hits))
             if report.note:
                 notes.append(report.note)
         except Exception:

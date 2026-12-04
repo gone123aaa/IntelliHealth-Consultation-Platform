@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 
-from contexts.medical_qa.domain.errors import InvalidQueryError
+from contexts.medical_qa.domain.errors import InvalidQueryError, ShapeRejectedError
 from contexts.medical_qa.domain.model import GraphSchema
 
 # (d:Disease)、(:Disease) 里的标签；标签允许中文（Neo4j 支持 Unicode 标识符）
@@ -46,6 +46,15 @@ _EDGE_IN = re.compile(
 _LABEL_IN_NODE = re.compile(r":\s*([^\W\d]\w*)")
 # `d.desc` 这类属性引用
 _VAR_DOT_PROP = re.compile(r"\b([^\W\d]\w*)\.([^\W\d]\w*)\b")
+# 两个节点变量之间的连接（方向不敏感）：(a)-[:r]->(b) / (a)<-[:r]-(b)
+_VAR_EDGE = re.compile(
+    r"\(\s*(?P<left>[^\W\d]\w*)?[^()]*\)\s*(?:<-|-)\s*\[[^\]]*\]\s*(?:->|-)\s*"
+    r"\(\s*(?P<right>[^\W\d]\w*)?"
+)
+# 含实体参数的节点：(:Symptom {name: $name1})
+_ANCHOR_NODE = re.compile(
+    r"\(\s*(?P<var>[^\W\d]\w*)?[^()]*?\$name(?P<idx>\d+)[^()]*\)"
+)
 
 
 def extract_names(cypher: str) -> tuple[set[str], set[str]]:
@@ -167,6 +176,72 @@ def _node_label(node: str) -> str | None:
     """
     match = _LABEL_IN_NODE.search(node)
     return match.group(1) if match else None
+
+
+def verify_anchor_shape(cypher: str, count: int) -> None:
+    """校验多实体查询把锚点连到了同一个变量（V10）。
+
+    交集题要求「A 和 B 同时满足」，生成的语句必须让两个锚点出现在同一条 MATCH
+    链上（共享变量）；写成两个互不相干的 MATCH 是在罗列，不是交集——灰度首轮
+    那 2 道被错放成「A、B」的复合题就是这种形状。
+
+    Args:
+        cypher: 已通过结构校验的语句。
+        count: 本轮锚点数；小于 2 时不做检查。
+
+    Raises:
+        ShapeRejectedError: 锚点分属不同的连通块。
+    """
+    if count < 2:
+        return
+    anchors = {
+        int(match.group("idx")): match.group("var")
+        for match in _ANCHOR_NODE.finditer(cypher)
+        if match.group("var")
+    }
+    if len(anchors) < 2:
+        # 看不出形状（节点没写变量名）就放行：宁可漏检，不可误杀
+        return
+    parent = _var_components(cypher)
+    roots = {_root(parent, var) for var in anchors.values()}
+    if len(roots) > 1:
+        raise ShapeRejectedError(
+            "anchors are not connected to one variable: "
+            + ", ".join(sorted(anchors.values()))
+        )
+
+
+def _var_components(cypher: str) -> dict[str, str]:
+    """把语句里的变量按「被关系连起来」建成并查集。
+
+    Args:
+        cypher: 待检查的语句。
+
+    Returns:
+        并查集的父指针表（未压缩）。
+    """
+    parent: dict[str, str] = {}
+    for match in _VAR_EDGE.finditer(cypher):
+        left, right = match.group("left"), match.group("right")
+        if not left or not right:
+            continue
+        parent.setdefault(left, left)
+        parent.setdefault(right, right)
+        left_root, right_root = _root(parent, left), _root(parent, right)
+        if left_root != right_root:
+            parent[left_root] = right_root
+    return parent
+
+
+def _root(parent: dict[str, str], var: str) -> str:
+    """并查集寻根（带路径压缩），未知变量视为独立节点。"""
+    if var not in parent:
+        parent[var] = var
+        return var
+    while parent[var] != var:
+        parent[var] = parent[parent[var]]
+        var = parent[var]
+    return var
 
 
 def _var_labels(cypher: str) -> dict[str, str]:
