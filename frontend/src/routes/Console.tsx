@@ -195,6 +195,8 @@ export default function Console() {
   const [hasNewAnswer, setHasNewAnswer] = useState(false)
   const threadRef = useRef<HTMLDivElement>(null)
   const [group, setGroup] = useState(PROMPT_GROUPS[0].id)
+  /** 对话开始后参考问题不再常驻，改成输入框上方一个可开合的面板 */
+  const [promptsOpen, setPromptsOpen] = useState(false)
   const [railError, setRailError] = useState<string | null>(null)
   const { session, setSession } = useSession()
   const navigate = useNavigate()
@@ -462,7 +464,7 @@ export default function Console() {
     })
   }
 
-  /** 参考问题：只在空态出现（Q3=A），保留「能答 / 查不到」两段 */
+  /** 参考问题：空态直接铺开；对话开始后收进下面这个可开合的面板 */
   const promptsNode = (
     <div className={styles.prompts} aria-label="参考问题">
       <div className={styles.promptGroups}>
@@ -485,7 +487,10 @@ export default function Console() {
             type="button"
             className={styles.promptChip}
             data-boundary={activeGroup.id === 'edge'}
-            onClick={() => void send(item.text, mode)}
+            onClick={() => {
+              setPromptsOpen(false)
+              void send(item.text, mode)
+            }}
             title={`用「${MODE_ALIAS[mode]}」模式提问`}
           >
             {item.text}
@@ -502,7 +507,10 @@ export default function Console() {
                 type="button"
                 className={styles.promptChip}
                 data-blocked="true"
-                onClick={() => void send(item.text, mode)}
+                onClick={() => {
+                  setPromptsOpen(false)
+                  void send(item.text, mode)
+                }}
                 title={item.why ?? `用「${MODE_ALIAS[mode]}」模式提问`}
               >
                 {item.text}
@@ -580,6 +588,36 @@ export default function Console() {
         </div>
       </div>
     </form>
+  )
+
+  /** 对话开始后的参考问题面板：从输入框上方展开，讲完随手关掉 */
+  const promptSheet = (
+    <section
+      className={styles.promptSheet}
+      role="dialog"
+      aria-label="参考问题"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setPromptsOpen(false)
+      }}
+    >
+      <div className={styles.promptSheetHead}>
+        <div>
+          <p className={styles.promptSheetTitle}>
+            {MODE_ALIAS[mode]}模式 · {guide.title}
+          </p>
+          <p className={styles.promptSheetLead}>{guide.lead}</p>
+        </div>
+        <button
+          type="button"
+          className={styles.promptSheetClose}
+          onClick={() => setPromptsOpen(false)}
+          aria-label="收起参考问题"
+        >
+          收起
+        </button>
+      </div>
+      {promptsNode}
+    </section>
   )
 
   return (
@@ -815,8 +853,20 @@ export default function Console() {
                 {hasNewAnswer && <span className={styles.backDot} aria-hidden="true" />}
               </button>
             )}
+            {promptsOpen && promptSheet}
             <div className={styles.composerInner}>
-              {modeBar}
+              <div className={styles.barRow}>
+                {modeBar}
+                <button
+                  type="button"
+                  className={styles.promptTrigger}
+                  aria-expanded={promptsOpen}
+                  onClick={() => setPromptsOpen((open) => !open)}
+                  title="看看这套问法能怎么问"
+                >
+                  参考问题
+                </button>
+              </div>
               {composerNode}
             </div>
           </footer>

@@ -689,10 +689,81 @@
 
 
 
-/* --- 参考问题：常驻在输入框上方 --- */
+/* --- 参考问题：空态铺开，对话开始后收进可开合的面板 --- */
 .prompts {
-  /* 只在空态出现，间距交给 .stageInner 的 gap */
+  /* 间距交给外层容器（空态是 .stageInner 的 gap，面板里是 .promptSheet 的 padding） */
   margin-bottom: 0;
+}
+
+/* 输入框上方那一行：模式分段控件靠左，「参考问题」入口靠右 */
+.barRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.promptTrigger {
+  flex: none;
+  padding: 5px 12px;
+  font-size: var(--fs-12);
+  color: var(--ink-faint);
+  border: 1px solid var(--rice-line);
+  border-radius: var(--radius-pill);
+  transition:
+    color var(--dur-feedback) var(--ease-soft),
+    border-color var(--dur-feedback) var(--ease-soft);
+}
+
+.promptTrigger:hover,
+.promptTrigger[aria-expanded='true'] {
+  color: var(--pine);
+  border-color: var(--amber);
+}
+
+/* 展开的面板：贴在输入框上方，最多占屏幕四成高，内部自己滚 */
+.promptSheet {
+  max-height: 42vh;
+  margin: 0 var(--sp-4) var(--sp-3);
+  padding: var(--sp-4);
+  overflow-y: auto;
+  background: var(--rice);
+  border: 1px solid var(--rice-line);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 18px 40px -24px rgba(19, 50, 44, 0.35);
+}
+
+.promptSheetHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.promptSheetTitle {
+  font-size: var(--fs-14);
+  color: var(--ink);
+}
+
+.promptSheetLead {
+  margin-top: 2px;
+  font-size: var(--fs-13);
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+.promptSheetClose {
+  flex: none;
+  padding: 4px 10px;
+  font-size: var(--fs-12);
+  color: var(--ink-faint);
+  border-radius: var(--radius-pill);
+}
+
+.promptSheetClose:hover {
+  color: var(--ink);
+  background: var(--rice-sunken);
 }
 
 .promptGroups {
