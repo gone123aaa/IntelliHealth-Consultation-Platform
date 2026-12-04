@@ -37,6 +37,7 @@ from contexts.medical_qa.infrastructure.neo4j_graph import (  # noqa: E402
     Neo4jEntityCatalog,
     Neo4jGraph,
 )
+from contexts.medical_qa.interfaces.container import build_container  # noqa: E402
 
 DATA = ROOT / "frontend" / "src" / "lib" / "prompts.data.json"
 
@@ -81,22 +82,73 @@ def measure(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return results
 
 
+def measure_paths(
+    groups: list[dict[str, Any]],
+) -> dict[str, dict[str, str | None]]:
+    """用真实召回量每一条参考问题实际走哪条路。
+
+    整组按顺序跑，并组内保留上一轮（问题、答案、语句）：成对的参考问题
+    （「再加上发烧」「再列出30种」）只有带上文才量得出真实路径。
+
+    Args:
+        groups: JSON 里的分组（含 `items`）。
+
+    Returns:
+        {问题: {"path": ..., "gate": ...}}。
+    """
+    container = build_container()
+    qa = container.qa
+    if qa is None:
+        return {}
+    out: dict[str, dict[str, str | None]] = {}
+    for group in groups:
+        history: tuple[tuple[str, str], ...] = ()
+        previous_cypher: str | None = None
+        previous_text: str | None = None
+        for item in group["items"]:
+            history = (
+                (("user", previous_text), ("assistant", previous_answer))
+                if previous_text is not None
+                else ()
+            )
+            answer = qa.answer(
+                item["text"],
+                mode="graph",
+                history=history,
+                previous_cypher=previous_cypher,
+            )
+            out[item["text"]] = {
+                "path": answer.graph_path or "none",
+                "gate": answer.gate,
+            }
+            previous_text = item["text"]
+            previous_answer = answer.text
+            previous_cypher = answer.cypher
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="体检参考问题的能力标注")
     parser.add_argument("--check", action="store_true", help="与 JSON 标注比对，不一致时退出码 1")
     parser.add_argument("--write", action="store_true", help="把体检结果写回 JSON")
+    parser.add_argument(
+        "--paths", action="store_true", help="额外跑真实召回，量 path（每条一次模型调用）"
+    )
     args = parser.parse_args()
 
     payload = json.loads(DATA.read_text(encoding="utf-8"))
     flat = [item for group in payload["groups"] for item in group["items"]]
     measured = {row["text"]: row for row in measure(flat)}
+    paths = measure_paths(payload["groups"]) if args.paths else {}
 
     mismatches: list[str] = []
     for group in payload["groups"]:
         for item in group["items"]:
             row = measured[item["text"]]
+            path = paths.get(item["text"], {})
             print(
-                f"{row['graph']:<8} {row['rag']:<8} {row['intent']:<24} {row['text']}"
+                f"{row['graph']:<8} {row['rag']:<8} {path.get('path', '-'):<10} "
+                f"{row['intent']:<24} {item['text']}"
             )
             if row["graph"] != item.get("graph"):
                 mismatches.append(
@@ -106,6 +158,10 @@ def main() -> int:
             declared_rag = item.get("rag", "ok")
             if row["rag"] != declared_rag:
                 mismatches.append(f"{item['text']}: rag 标注 {declared_rag} → 实测 {row['rag']}")
+            if path and path["path"] != item.get("path"):
+                mismatches.append(
+                    f"{item['text']}: path 标注 {item.get('path')} → 实测 {path['path']}"
+                )
 
     if args.write:
         for group in payload["groups"]:
@@ -116,6 +172,9 @@ def main() -> int:
                     item["rag"] = "missing"
                 else:
                     item.pop("rag", None)
+                measured_path = paths.get(item["text"], {}).get("path")
+                if measured_path:
+                    item["path"] = measured_path
         DATA.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
