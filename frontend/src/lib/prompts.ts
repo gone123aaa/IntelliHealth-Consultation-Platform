@@ -30,6 +30,8 @@ export interface PromptItem {
   rag?: 'missing'
   /** 实际走的那条路：模板召回 / 生成式查询 / 翻页 / 没走图谱。 */
   path?: 'template' | 'nl2cypher' | 'page' | 'none'
+  /** 成对出现的追问：单独看没有实体，必须接着上一句问，别按「走不通」灰掉。 */
+  paired?: boolean
   /** 走不通时给用户的一句话原因。 */
   why?: string
 }
@@ -55,6 +57,8 @@ export const PROMPT_GROUPS: PromptGroup[] = (promptData.groups as PromptGroup[])
 
 /** 当前模式下这条问题走不走得通；走不通的会排在第二段。 */
 export function fitsMode(item: PromptItem, mode: ConsoleMode): boolean {
+  // 成对追问单独量出来必然是 blocked（没有上文就没有实体），按上一句问是能答的
+  if (item.paired) return true
   if (mode === 'graph') return item.graph === 'ok'
   // 文献、双路、工具三路都会检索文献：只有「语料里根本没有」才算不行
   return item.rag !== 'missing'

@@ -66,7 +66,9 @@
         {
           "text": "再加上发烧",
           "graph": "blocked",
-          "path": "nl2cypher"
+          "path": "nl2cypher",
+          "paired": true,
+          "why": "这句话单独看没有实体，只有接着上一句才成立；它是在上一轮基础上叠加条件。"
         }
       ]
     },
@@ -83,7 +85,9 @@
         {
           "text": "再列出30种",
           "graph": "blocked",
-          "path": "page"
+          "path": "page",
+          "paired": true,
+          "why": "这句话单独看没有实体，只有接着上一句才成立；它只是翻到下一页。"
         }
       ]
     },
