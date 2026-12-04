@@ -350,7 +350,18 @@ python scripts\eval_modes.py --modes hybrid agent
 # 多跳工具链抽查（服务开着即可）：问题 → 工具链 → 答案摘要
 python scripts\agent_multihop.py
 python scripts\agent_multihop.py --mode hybrid --out var/multihop_hybrid.md
+
+# 并发口径（服务开着即可；会真调模型，一轮约 30 秒）
+python scripts\load_probe.py --mode rag --levels 1,4 --rounds 4 --out var\load_probe.json
 ```
+
+> **并发探针的两个坑**：①每次请求会给题面加带时间戳的后缀——缓存键含原句，不加后缀第二次起
+> 直接命中缓存，量到的是缓存（实测 141 ms，4 次全命中）；②脚本会统计 `cached`，**必须全为 false，
+> 否则这组数不能当 QPS 口径**。
+>
+> 2026-12-04 实测（`rag` 档，各 4 次、预热后计时）：并发 1 → 0.14 req/s，P50 5485 ms；
+> 并发 4 → 0.28 req/s，P50 7826 / P95 14111 ms。**并发翻 4 倍吞吐只翻 1 倍**——瓶颈是每请求两次
+> 模型调用（单次 5–7 s 全在等 API），不在本机线程：加线程不解决问题，只能减调用次数或多实例。
 
 测试对应关系：
 
