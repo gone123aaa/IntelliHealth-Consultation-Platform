@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import replace
 from typing import Any, Sequence
@@ -25,7 +26,7 @@ from contexts.medical_qa.application.tools import ToolBox
 from contexts.medical_qa.domain.errors import DomainError, LLMUnavailableError
 from contexts.medical_qa.domain.graph.gate import REASON_UNANCHORED
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
-from contexts.medical_qa.domain.intent.classifier import IntentClassifier
+from contexts.medical_qa.domain.intent.classifier import DOCUMENT_HINT_PATTERN, IntentClassifier
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -44,6 +45,8 @@ SYSTEM = """你是大健康知识助手，可以调用工具查询知识图谱�
 工具选择规则（按问题类型判断，不要一律先查图谱）：
 1. 医药结构化问题（有哪些症状／药品／检查／忌口／科室、某个药能治哪些病）→ 先用 graph_template；
 2. 问「怎么治、怎么预防、为什么、有什么副作用、平时注意什么」→ 先用 doc_search 检索文献；
+   「该吃什么药／用什么药／有哪些药／哪个厂家生产」是图谱里的结构化关系
+   （DISEASE_DRUG / DRUG_PRODUCER），属于第 1 类与第 3 类，不要为它们检索文献；
 3. 问厂家、生产商 → 用 graph_template，`intent` 填 `DRUG_PRODUCER`、`entity` 填药名；
    药名来自前一步的用药列表，一次一个药（这是「药品-厂商」这条关系的唯一入口）；
 4. 预定义关系表达不了、但图谱能回答 → 用 nl2cypher，一次就够；
@@ -56,6 +59,8 @@ SYSTEM = """你是大健康知识助手，可以调用工具查询知识图谱�
 
 回答要求：
 - 只写资料里有的内容，不编造，不做诊断或处方结论；
+- 只写结论，不叙述检索过程：不要写「文献检索未返回」「未检索到相关文献」「以上仅为图谱内容」
+  这类话；只有用户明确问依据、文献、指南时才提一句；
 - 3-6 句、不超过 300 字，只输出正文，不要 Markdown。
 """
 
@@ -74,6 +79,64 @@ _GRAPH_TOOLS = frozenset({"graph_template", "nl2cypher"})
 
 # 兜底正文的长度上限：一句话够说明查到了什么，太长又变回「罗列」。
 _FACT_LIMIT = 220
+
+# 模型会把「文献没查到」写进正文（实测结尾是「文献检索未返回相关资料，以上仅为图谱内容」）。
+# 用户没问依据时这是检索过程、不是答案，剥掉；问了依据时它是答案的一部分，保留。
+# 匹配到句末标点为止：叙述基本是独立分句或句尾括号，不能只吃掉半句留下「返回相关资料」。
+_NARRATION_PATTERN = re.compile(
+    r"文献[^。！？；\n]{0,20}(未|没有|暂无|为空|未返回)[^。！？；\n]*"
+    r"|(未能|没有|未)检索到[^。！？；\n]{0,10}文献[^。！？；\n]*"
+    r"|检索不到[^。！？；\n]{0,10}文献[^。！？；\n]*"
+    r"|(以上|以下)[^。！？；\n]{0,6}(仅|只)[^。！？；\n]{0,8}图谱[^。！？；\n]*"
+    r"|仅(使用|依据|来自)[^。！？；\n]{0,8}图谱[^。！？；\n]*"
+)
+
+# 问句要依据时，「没查到」本身就是答案的一部分：此时不剥。
+# 在分类器的文献线索之外，补「依据 / 证据 / 出处 / 来源」——它们同样是在要证据。
+_WANTS_EVIDENCE = re.compile(DOCUMENT_HINT_PATTERN.pattern + r"|依据|证据|出处|来源|原文")
+
+# 剥句用的句子边界：中文句末标点与换行，标点留在前一句末尾
+_SENTENCE_END = re.compile(r"(?<=[。！？；\n])")
+
+
+def _drop_retrieval_narration(text: str, question: str) -> str:
+    """把「文献没查到」这类检索过程从正文里剥掉。
+
+    提示词已经要求「只写结论、不叙述检索过程」，但模型不一定听话——同一条问题
+    实测两次，其中一次就把叙述写进了正文结尾。组合层兜一道：用户没问依据时剥掉，
+    问了依据时原样保留（那时「没查到」本身就是答案的一部分）。
+
+    只删「这句话删完就只剩标点」的句子；一句话里夹带叙述的，删掉叙述留其余内容。
+    剥完为空时返回原文，不给出空答案。
+
+    Args:
+        text: 模型给出的正文。
+        question: 用户原句，用来判断是否问了依据。
+
+    Returns:
+        处理后的正文。
+    """
+    if _WANTS_EVIDENCE.search(question):
+        return text
+    sentences = [part for part in _SENTENCE_END.split(text) if part.strip()]
+    kept: list[str] = []
+    changed = False
+    for part in sentences:
+        if _NARRATION_PATTERN.search(part) is None:
+            kept.append(part)
+            continue
+        changed = True
+        residual = _NARRATION_PATTERN.sub("", part).strip()
+        # 删完可能留下半截括号：一并清掉，别把「（」带进正文
+        residual = residual.rstrip("（(）)、，,;；:： ")
+        residual = re.sub(r"[（(]$", "", residual).strip()
+        # 删完只剩标点/空白：整句丢弃；还剩实质内容：留下剩余部分
+        if len(re.sub(r"[\s。！？；、，,;.（()）]", "", residual)) < 6:
+            continue
+        kept.append(residual)
+    if not changed:
+        return text
+    return "".join(kept).strip() or text
 
 
 def _shorten(text: str, limit: int = _FACT_LIMIT) -> str:
@@ -325,7 +388,7 @@ class AgentExecutor:
 
         return self._answer(
             ctx,
-            content.strip(),
+            _drop_retrieval_narration(content.strip(), ctx.text),
             AnswerStatus.OK,
             timings={"agent": elapsed},
             notes=notes,

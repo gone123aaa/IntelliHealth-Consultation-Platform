@@ -6,7 +6,9 @@ import time
 
 from contexts.medical_qa.application.executor.agent_executor import (
     INSUFFICIENT_TEXT,
+    SYSTEM,
     AgentExecutor,
+    _drop_retrieval_narration,
 )
 from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.tools import ToolOutcome
@@ -415,3 +417,58 @@ def test_discarded_generated_result_is_recorded_as_gate():
     answer = make_executor([turn, ANSWER_TURN], outcomes).run(ctx())
     assert answer.gate == "result_not_anchored"
     assert answer.graph_path == "none"  # 结果被丢弃，不算走通图谱
+
+
+# --- 检索过程不进正文（2026-12-04）---
+#
+# 实测「冠状病毒感染要吃什么药，它们都是哪些厂家生产的？」同一条问题跑两次：
+# 一次 5 次工具、正文干净；另一次多调了一次 doc_search（返回空），模型把
+# 「文献检索未返回相关资料，以上仅为图谱内容」写进了正文结尾。
+# 提示词与组合层各管一道，这里断言的是这两个"约束还在"，不是模型行为。
+# （模型行为要靠人连跑三次验收，写成断言会 flaky。）
+
+
+def test_system_prompt_keeps_drug_and_producer_questions_on_graph():
+    assert "DRUG_PRODUCER" in SYSTEM
+    assert "不要为它们检索文献" in SYSTEM
+
+
+def test_system_prompt_forbids_narrating_retrieval():
+    assert "不叙述检索过程" in SYSTEM
+    assert "文献检索未返回" in SYSTEM
+
+
+def test_retrieval_narration_is_dropped_for_fact_question():
+    text = "常用药有氯霉素片。文献检索未返回相关资料，以上仅为图谱内容。"
+    out = _drop_retrieval_narration(text, "冠状病毒感染要吃什么药，它们都是哪些厂家生产的？")
+    assert "文献检索未返回" not in out
+    assert "仅为图谱内容" not in out
+    assert "氯霉素片" in out
+
+
+def test_retrieval_narration_is_kept_when_evidence_is_asked():
+    # 问了依据，「没查到」本身就是答案的一部分，不能剥
+    text = "常用药有氯霉素片。文献检索未返回相关资料，以上仅为图谱内容。"
+    out = _drop_retrieval_narration(text, "冠状病毒感染要吃哪些药，有什么依据？")
+    assert out == text
+
+
+def test_retrieval_narration_inside_a_sentence_keeps_the_rest():
+    text = "常用药有氯霉素片（文献检索未返回相关资料）。"
+    out = _drop_retrieval_narration(text, "高血压有什么症状")
+    assert "氯霉素片" in out
+    assert "文献检索" not in out
+
+
+def test_narration_only_answer_is_not_emptied():
+    # 整段只有这句话时宁可原样返回，也不给一条空答案
+    text = "文献检索未返回相关资料，以上仅为图谱内容。"
+    assert _drop_retrieval_narration(text, "高血压有什么症状") == text
+
+
+def test_agent_answer_drops_retrieval_narration():
+    turn = ToolTurn(content="常用药有氯霉素片。文献检索未返回相关资料，以上仅为图谱内容。")
+    answer = make_executor([turn]).run(ctx("冠状病毒感染要吃什么药，它们都是哪些厂家生产的？"))
+    assert answer.status is AnswerStatus.OK
+    assert "文献检索未返回" not in answer.text
+    assert "氯霉素片" in answer.text

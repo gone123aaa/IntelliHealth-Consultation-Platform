@@ -1,4 +1,4 @@
-"""工具注册表：agent 模式可调用的四个工具。
+"""工具注册表：agent 模式可调用的三个工具。
 
 职责：
 - 定义工具的 JSON Schema（模型看到的部分）与真实实现（程序执行的部分）。
@@ -12,13 +12,10 @@
 - 类：ToolBox。
 
 工具与图谱/文献能力一一对应：`graph_template`（模板）、`nl2cypher`（生成式兜底）、
-`doc_search`（文献）、`drug_producer`（药品→厂商）。三者共用 graph 模式同一套只读校验
-与结构白名单；`drug_producer` 是唯一的例外（它直接 `graph.execute`，见 docs/10 §5）。
+`doc_search`（文献）。三者共用 graph 模式同一套只读校验与结构白名单。
 
-2026-12-04 试过删掉 `drug_producer`（它与 `graph_template(intent=DRUG_PRODUCER)` 是同一条
-查询），A/B 结果是不该删：8 题多跳抽查里「感冒 + 厂家」那题退化成
-`graph_template → nl2cypher → nl2cypher(失败) → graph_template ×3`，两次预算耗尽、
-答案退化成一句摘要；保留它时同样一题 5.6 秒给出三组真实厂家。所以恢复。
+原来的 `drug_producer` 已删除（2026-12-04）：它与 `graph_template(intent=DRUG_PRODUCER)`
+查的是同一条关系，两个入口只会让模型多一次选择、多花一次预算。
 """
 
 from __future__ import annotations
@@ -287,7 +284,12 @@ class ToolBox:
         if result.empty:
             if not self._entity_exists(entity_name):
                 return ToolOutcome(
-                    text=f"图谱里没有「{entity_name}」这个实体，可换用图谱里的相近名称，或改用 doc_search 查文献。",
+                    text=(
+                        f"图谱里没有「{entity_name}」这个实体。"
+                        "先换用它的标准名或常见叫法重试 graph_template"
+                        "（口语说法要换成图谱里的名字）；仍查不到再用 nl2cypher，"
+                        "最后才考虑 doc_search。"
+                    ),
                     ok=False,
                     note="entity_not_found",
                 )
@@ -332,7 +334,10 @@ class ToolBox:
         # 实体先查在不在册：不在册时「换问法」是徒劳的，得让模型换名称或换工具
         if not self._entity_exists(entity_name):
             return ToolOutcome(
-                text=f"图谱里没有「{entity_name}」这个实体。可换用图谱里的相近名称，或改用 doc_search 查文献。",
+                text=(
+                    f"图谱里没有「{entity_name}」这个实体。"
+                    "先换用它的标准名或常见叫法重试 graph_template；仍不行再用 nl2cypher。"
+                ),
                 ok=False,
                 note="entity_not_found",
             )
@@ -345,7 +350,7 @@ class ToolBox:
             return ToolOutcome(
                 text=(
                     f"生成的查询没通过校验（{exc.code}）：{exc.user_message} "
-                    "建议改用 graph_template 或 doc_search。"
+                    "先换一种问法重试 graph_template；确实需要文献说明时再用 doc_search。"
                 ),
                 ok=False,
                 note=exc.code,
