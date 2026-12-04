@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from contexts.medical_qa.domain.intent.entity_linker import EntityLinker
 from contexts.medical_qa.domain.model import Entity
@@ -75,6 +75,17 @@ class LazyEntityLinker:
             实体列表；无命中时返回空列表。
         """
         return self._get().link(text)
+
+    def suggest(self, terms: Sequence[str]) -> list[tuple[str, str]]:
+        """给出「图里是不是叫别的名字」的建议（转发给实际链接器）。
+
+        Args:
+            terms: 问句里出现的实体名。
+
+        Returns:
+            [(用户说的词, 图谱里的标准名)]。
+        """
+        return self._get().suggest(terms)
 
     def warmup(self) -> None:
         """预热：提前构建链接器，避免首问延迟尖峰。"""

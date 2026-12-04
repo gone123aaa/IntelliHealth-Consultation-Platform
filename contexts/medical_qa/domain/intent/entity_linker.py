@@ -22,6 +22,9 @@ from contexts.medical_qa.domain.model import Entity, EntityLabel, normalize_text
 
 DEFAULT_MIN_LEN = 2
 
+# 中文里把两个实体连起来的连接词；拆分只在这些位置尝试
+_CONNECTIVES = ("和", "与", "及", "、")
+
 # 用户常省略剂型直接说药品名（“阿莫西林”），从目录里的“阿莫西林胶囊”反推。
 _DOSAGE_SUFFIXES: tuple[str, ...] = tuple(
     sorted(
@@ -268,7 +271,37 @@ class EntityLinker:
                     occupied[i] = True
 
         entities.sort(key=lambda e: (e.position, e.label.value))
-        return entities
+        return _split_conjunctions(entities, self._lookup, self._min_len)
+
+    def suggest(self, terms: Sequence[str]) -> list[tuple[str, str]]:
+        """给出「图里是不是叫别的名字」的建议。
+
+        只对查不到的词给建议：先看别名词典（发热 → 发烧），再看药品剂型主名。
+        不做模糊匹配——「发热」和「发烧」没有任何共同子串，子串匹配对这类词无效，
+        真正能连起来的只有别名词典。
+
+        Args:
+            terms: 用户问句里出现的实体名（原样，未归一化）。
+
+        Returns:
+            [(用户说的词, 图谱里的标准名)]；都能查到或都没有别名时为空。
+        """
+        pairs: list[tuple[str, str]] = []
+        for term in terms:
+            key = normalize_text(term)
+            if not key:
+                continue
+            # 别名先判：别名 key 本身也被注册进词表，先看词表就永远走不到别名
+            alias = self._aliases.get(key)
+            if alias is not None:
+                pairs.append((term, alias[1]))
+                continue
+            if key in self._lookup:
+                continue
+            stem = self._stems.get(_strip_dosage(key))
+            if stem:
+                pairs.append((term, stem[0][1]))
+        return pairs
 
     def link_labels(self, text: str) -> set[EntityLabel]:
         """返回文本中出现的实体标签集合。
@@ -280,6 +313,111 @@ class EntityLinker:
             去重后的标签集合。
         """
         return {entity.label for entity in self.link(text)}
+
+
+def _split_conjunctions(
+    entities: Sequence[Entity],
+    lookup: Mapping[str, Sequence[tuple[EntityLabel, str]]],
+    min_len: int,
+) -> list[Entity]:
+    """把「A和B」这种整名命中拆成两个独立实体。
+
+    图谱里有 `糖尿病和高血压` 这类把两个病写在一起的节点，最长匹配会忠实命中它，
+    于是「糖尿病和高血压哪个更严重」只得到**一个**实体，`糖尿病`、`高血压` 再也没有
+    机会被单独匹配。拆分条件很严：连接词两边各自都必须是词表里的 key，否则原样保留
+    （`二尖瓣和主动脉瓣的疾患` 拆不开，因为右半不是节点）。
+
+    Args:
+        entities: 已按位置排好序的命中结果。
+        lookup: 归一化名称 → [(标签, 原名)]，用于验证两半都真实存在。
+        min_len: 最短匹配长度。
+
+    Returns:
+        拆分、去重后的实体列表，位置按「前半在原处、后半顺移」重算。
+    """
+    split: list[Entity] = []
+    for entity in entities:
+        halves = _conjunction_halves(entity, lookup, min_len)
+        if halves is None:
+            split.append(entity)
+            continue
+        offset = entity.position
+        for half_key, target in halves:
+            split.append(
+                Entity(
+                    name=target[1],
+                    label=target[0],
+                    matched_text=half_key,
+                    match=entity.match,
+                    score=entity.score,
+                    position=offset,
+                )
+            )
+            offset += len(half_key) + 1
+    unique: list[Entity] = []
+    seen: set[tuple[str, EntityLabel]] = set()
+    for entity in split:
+        key = (entity.name, entity.label)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(entity)
+    return unique
+
+
+def _conjunction_halves(
+    entity: Entity,
+    lookup: Mapping[str, Sequence[tuple[EntityLabel, str]]],
+    min_len: int,
+) -> tuple[tuple[str, tuple[EntityLabel, str]], ...] | None:
+    """尝试把一条命中从连接词处切成两半。
+
+    Args:
+        entity: 待拆分的命中（`matched_text` 是问句里的原始片段）。
+        lookup: 词表。
+        min_len: 最短匹配长度。
+
+    Returns:
+        两半的 (key, 目标) 元组；拆不开时返回 None。
+    """
+    if entity.match == "alias":
+        return None
+    text = entity.matched_text
+    for index, char in enumerate(text):
+        if char not in _CONNECTIVES:
+            continue
+        left, right = text[:index], text[index + 1 :]
+        if len(left) < min_len or len(right) < min_len:
+            continue
+        left_target = _half_target(lookup.get(left), entity.label)
+        right_target = _half_target(lookup.get(right), entity.label)
+        if left_target is None or right_target is None:
+            continue
+        if left_target[1] == entity.name or right_target[1] == entity.name:
+            continue
+        return ((left, left_target), (right, right_target))
+    return None
+
+
+def _half_target(
+    targets: Sequence[tuple[EntityLabel, str]] | None,
+    preferred: EntityLabel,
+) -> tuple[EntityLabel, str] | None:
+    """在一段文字对应的候选实体里挑一个：优先与整名同标签。
+
+    Args:
+        targets: 词表里该 key 的候选 (标签, 原名)。
+        preferred: 整名命中的标签。
+
+    Returns:
+        选中的候选；该段不是词表里的名字时返回 None。
+    """
+    if not targets:
+        return None
+    for label, name in targets:
+        if label is preferred:
+            return (label, name)
+    return min(targets, key=lambda item: (item[0].value, item[1]))
 
 
 def group_catalog(

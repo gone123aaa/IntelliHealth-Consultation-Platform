@@ -75,7 +75,8 @@ def decide(intent: Intent, entities: Sequence[Entity]) -> GateDecision:
         if anchors:
             return GateDecision(True, REASON_INTENT_ANCHOR, anchors)
 
-    if len(entities) >= 2:
+    # 同名多标签（`腹痛` 同时是 Disease 和 Symptom）算一个实体：语义上只有一个
+    if len({entity.name for entity in entities}) >= 2:
         return GateDecision(True, REASON_MULTI_ANCHOR, tuple(entities))
 
     if entities:

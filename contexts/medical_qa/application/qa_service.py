@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from contexts.medical_qa.application.agent import MultiHopAgent
     from contexts.medical_qa.application.rag_service import RagAnswerService
 
+from contexts.medical_qa.application.addition import parse_addition
 from contexts.medical_qa.domain.errors import DomainError, GraphUnavailableError
 from contexts.medical_qa.domain.graph.cypher import build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer
@@ -79,6 +80,21 @@ def cache_key(mode: Mode, text: str) -> str:
     """
     normalized = normalize_text(text) or text
     return f"{mode.value}::{normalized}"
+
+
+def _last_user(turns: Sequence[tuple[str, str]]) -> str | None:
+    """取最近一句用户问句。
+
+    Args:
+        turns: 会话历史，按时间正序。
+
+    Returns:
+        最后一条 user 文本；没有时返回 None。
+    """
+    for role, text in reversed(list(turns)):
+        if role == "user" and (text or "").strip():
+            return text
+    return None
 
 
 class LinkerLike(Protocol):
@@ -225,9 +241,15 @@ class QAService:
         page = None
         if turns and parsed is Mode.GRAPH:
             page = parse_page_request(text, previous_cypher)
+        # 「再加上发烧」是叠加，不是新问题：拼上一轮的原文，别让模型改写
+        addition = None
+        if page is None and turns:
+            addition = parse_addition(text, _last_user(turns))
         # 有上文且问题本身读不出对象时，先改写成独立问句：检索用的是问题原文
         resolved = text
-        if page is None and turns and needs_rewrite(text, turns):
+        if addition is not None:
+            resolved = addition.question
+        elif page is None and turns and needs_rewrite(text, turns):
             resolved = rewrite_question(self._llm, text, turns)
 
         started = time.perf_counter()
@@ -272,6 +294,12 @@ class QAService:
             base = result.disclaimer or DISCLAIMER
             if base == DISCLAIMER:
                 base = disclaimer_for(text)
+            if addition is not None:
+                # 说清楚这一轮是在上一轮基础上叠加的，否则两条答案看着互不相干
+                result = replace(
+                    result,
+                    notes=tuple(result.notes) + (f"在上一轮基础上加上「{addition.term}」",),
+                )
             return replace(
                 result,
                 disclaimer=base,

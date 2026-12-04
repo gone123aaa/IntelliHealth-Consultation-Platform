@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contexts.medical_qa.domain.intent.entity_linker import EntityLinker
 from contexts.medical_qa.domain.model import EntityLabel
 from tests.fake_ports import ALIASES, CATALOG, make_linker
 
@@ -87,3 +88,33 @@ def test_symptom_aliases_prefer_symptom_label():
 
 def test_labels_helper():
     assert make_linker().link_labels("高血压") == {EntityLabel.DISEASE}
+
+# --- 连词复合名与别名建议 ---
+
+
+def test_conjunction_composite_name_is_split():
+    # 库里确实有「糖尿病和高血压」这个节点，但它必须拆成两个病，
+    # 否则「哪个更严重」只会得到一个实体
+    linker = EntityLinker(
+        {
+            EntityLabel.DISEASE: ("糖尿病和高血压", "糖尿病", "高血压"),
+            EntityLabel.SYMPTOM: (),
+        }
+    )
+    assert [(e.name, e.label.value) for e in linker.link("糖尿病和高血压哪个更严重")] == [
+        ("糖尿病", "Disease"),
+        ("高血压", "Disease"),
+    ]
+
+
+def test_conjunction_is_kept_when_a_half_is_not_an_entity():
+    linker = EntityLinker(
+        {EntityLabel.DISEASE: ("二尖瓣和主动脉瓣的疾患", "二尖瓣"), EntityLabel.SYMPTOM: ()}
+    )
+    assert [e.name for e in linker.link("二尖瓣和主动脉瓣的疾患")] == ["二尖瓣和主动脉瓣的疾患"]
+
+
+def test_suggest_maps_spoken_word_to_graph_name():
+    linker = EntityLinker({EntityLabel.SYMPTOM: ("发烧",)}, aliases={"发热": "发烧"})
+    assert linker.suggest(["发热"]) == [("发热", "发烧")]
+    assert linker.suggest(["发烧"]) == []

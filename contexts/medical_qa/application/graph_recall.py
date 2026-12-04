@@ -77,6 +77,8 @@ NL2CYPHER_FAILED_TEXT = "未能构造出有效的图谱查询，请换一种问�
 GATE_BLOCKED_TEXT = "知识图谱中没有与这个问题直接对应的关系，建议换到「双路」或「文献」查看。"
 # 锚定复核失败时的说明：结果照给，但告诉用户「没能在图谱里复核到」
 UNANCHORED_NOTE = "生成的结果没能在图谱里回溯到问题中的实体，仅供参考"
+# 查空时给出了「图里叫别的名字」的提示
+EMPTY_HINT_NOTE = "图谱里没有这个词，已给出图谱里的相近叫法"
 ANCHOR_FAILED_TEXT = "知识图谱中没有与该问题直接相关的结果。"
 
 # 「疾病→药品」「药品→疾病」这两个意图的结果里带药名，可继续追一跳厂商
@@ -280,6 +282,10 @@ class GraphRecall:
             logger.warning("graph mode query failed: %s", exc.detail)
             return self._failed(timings, "知识图谱查询失败")
         if template is not None:
+            # 别名兜住的题要说清楚：用户问「发热」、答案里写「发烧」，不说明就是莫名其妙
+            aliased = _alias_notes(question.entities)
+            if aliased:
+                template = replace(template, notes=tuple(template.notes) + tuple(aliased))
             # 模板答了也把判定结论带上：日志里要能看出「这题本来被判为超范围」
             return replace(template, gate=self._gate_value(decision))
 
@@ -305,6 +311,34 @@ class GraphRecall:
             intent=classification.intent.value,
             gate=self._gate_value(decision),
             cypher=generated.cypher if generated is not None else None,
+        )
+
+    def _empty_hint(self, cypher: str) -> str | None:
+        """查空时给一句「图谱里叫别的名字」的提示。
+
+        只提示、不自动改查询重跑：把用户问的词悄悄换掉，比查空更糟。真正的词形
+        差异（发热 / 发烧）没有任何共同子串，模糊匹配找不到，只能靠别名词典。
+
+        Args:
+            cypher: 实际执行的生成式查询。
+
+        Returns:
+            一句提示；没有可用的相近叫法时返回 None。
+        """
+        suggest = getattr(self._linker, "suggest", None)
+        if not callable(suggest):
+            return None
+        try:
+            pairs = suggest(_literal_terms(cypher))
+        except DomainError:
+            logger.warning("entity suggestion failed")
+            return None
+        if not pairs:
+            return None
+        spoken, canonical = pairs[0]
+        return (
+            f"知识图谱里没有「{spoken}」这个实体，图谱里叫「{canonical}」，"
+            f"可以按这个叫法再问一次。"
         )
 
     def _resume_from_history(
@@ -359,7 +393,12 @@ class GraphRecall:
         return len(result.rows)
 
     def _phrased_text(
-        self, intent_value: str, name: str | None, names: Sequence[str], cypher: str
+        self,
+        intent_value: str,
+        name: str | None,
+        names: Sequence[str],
+        cypher: str,
+        count: int | None = None,
     ) -> str:
         """按主意图的句式组句；生成查询与意图不符时退回通用句式。
 
@@ -372,6 +411,7 @@ class GraphRecall:
             name: 查询主体实体名，可能为空。
             names: 结果名称列表。
             cypher: 实际执行的生成式查询。
+            count: 命中总数；只在没有截断时等于 `len(names)`，传 None 表示不报数。
 
         Returns:
             一句中文结论。
@@ -389,7 +429,8 @@ class GraphRecall:
                     f"图谱里没有可用于比较「{conditions}」的属性，"
                     f"只能确认这几个实体本身：{joined}。"
                 )
-            return f"同时满足「{conditions}」的疾病：{joined}。"
+            total = f"共 {count} 种" if count is not None else ""
+            return f"同时满足「{conditions}」的疾病{total}：{joined}。"
         try:
             intent = Intent(intent_value)
         except ValueError:
@@ -833,10 +874,11 @@ class GraphRecall:
             # 判定结论只用于解释：它回答「这题本来在图谱范围内吗」，不决定结果去留
             gate_value = self._gate_value(decision)
             if result.empty:
+                hint = self._empty_hint(query.cypher)
                 return RecallResult(
-                    text=INSUFFICIENT_TEXT,
+                    text=hint or INSUFFICIENT_TEXT,
                     timings=timings,
-                    notes=tuple(notes),
+                    notes=tuple(notes) + ((EMPTY_HINT_NOTE,) if hint else ()),
                     status=AnswerStatus.INSUFFICIENT,
                     intent=intent_value,
                     path="nl2cypher",
@@ -864,7 +906,13 @@ class GraphRecall:
             capped = effective_limit(query.cypher) or self._limit
             total = self._probe_total(query) if len(names) >= capped else None
             truncated = total if total is not None and total > len(names) else None
-            text = self._phrased_text(intent_value, name, names, query.cypher)
+            text = self._phrased_text(
+                intent_value,
+                name,
+                names,
+                query.cypher,
+                count=None if truncated is not None else len(names),
+            )
             if truncated is not None:
                 text = (
                     f"{text.rstrip('。')}"
@@ -1036,6 +1084,22 @@ _LITERAL_TERM = re.compile(r"\{\s*name\s*:\s*['\"]([^'\"]+)['\"]")
 _LITERAL_EQ = re.compile(r"\.name\s*=\s*['\"]([^'\"]+)['\"]")
 _LITERAL_IN = re.compile(r"\.name\s+IN\s*\[([^\]]*)\]", re.IGNORECASE)
 _QUOTED = re.compile(r"['\"]([^'\"]+)['\"]")
+
+
+def _alias_notes(entities: Sequence[Entity]) -> list[str]:
+    """把「用户说的词 → 图谱里的名字」写成说明。
+
+    Args:
+        entities: 已链接的实体。
+
+    Returns:
+        说明列表；没有别名命中时为空。
+    """
+    notes: list[str] = []
+    for entity in entities:
+        if entity.match == "alias" and entity.matched_text and entity.matched_text != entity.name:
+            notes.append(f"「{entity.matched_text}」在图谱里叫「{entity.name}」")
+    return notes
 
 
 def _literal_terms(cypher: str) -> list[str]:
