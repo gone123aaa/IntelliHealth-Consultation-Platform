@@ -484,6 +484,9 @@ curl -X POST http://127.0.0.1:8000/v1/chat -b cookies.txt `
 ```powershell
 python scripts\ask.py "高血压怎么预防" --mode rag
 python scripts\ask.py "熬夜对血压有影响吗" --mode hybrid --show-evidence
+
+# 20 题人工抽检表（要停服：进程内直连 Milvus）→ var/spot_check.md
+python scripts\spot_check.py
 ```
 
 **别用 PowerShell 的 `Invoke-WebRequest` 拼中文 body**：2026-12-04 就是这么把问句打成了 `?????`，检索自然全空，看起来像「rag 模式坏了」，实际是客户端把问题弄坏了（`var/app.db` 里 06:48–06:53 那批 `qa_record` 就是现场）。
@@ -496,4 +499,4 @@ python scripts\ask.py "熬夜对血压有影响吗" --mode hybrid --show-evidenc
 - `tests/test_retriever.py`：阈值过滤、向量路故障转 BM25、两路全挂、RRF（离线）。
 - `tests/test_chunker.py`：切块大小、重叠、碎片丢弃、块 ID 稳定性。
 - `tests/test_bm25_index.py`：分词、停用词、持久化与 reload。
-- 全量：`pytest -q -m "not integration"`，当前 `586 passed`。
+- 全量：`pytest -q -m "not integration"`，当前 `609 passed, 35 deselected`（2026-12-04）。
