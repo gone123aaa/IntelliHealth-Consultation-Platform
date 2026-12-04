@@ -185,9 +185,9 @@
 
 约定：**只出现本次实际发生的阶段**；键序固定如上；命中缓存时 `timings` 为空对象。
 
-### 2.7 `meta.agent_trace[].tool`（v1 新增，4 个值）
+### 2.7 `meta.agent_trace[].tool`（v1 新增，3 个值，2026-12-04 删掉 `drug_producer`）
 
-`graph_template` / `nl2cypher` / `doc_search` / `drug_producer`
+`graph_template` / `nl2cypher` / `doc_search`
 
 ### 2.8 领域错误码（**仅日志可见，不出现在响应体**）
 
