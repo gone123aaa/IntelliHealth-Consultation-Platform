@@ -1,0 +1,46 @@
+flowchart TB
+    A["咨询人员提问<br/><span class='sub'>POST /v1/chat · api.py</span>"]
+    B["会话校验 + 取上文<br/><span class='sub'>_thread_history / _last_cypher · api.py</span>"]
+    C{"能直接回应？<br/><span class='sub'>qa_service.answer</span>"}
+    R1["直接作答：寒暄 / 安全 / 手写 Cypher 提示<br/><span class='sub'>SMALLTALK_REPLY · UNSAFE_REPLY · CYPHER_INPUT_REPLY</span>"]
+    D{"是翻页请求？<br/><span class='sub'>parse_page_request · followup.py</span>"}
+    P["复用上一轮语句翻页（重过校验链 + 数总数）<br/><span class='sub'>validator.page · page_saved · _probe_total · graph_recall.py</span><br/><span class='sub'>作答：第 X–Y 条，共 N 种</span>（结束）"]
+    E["多轮改写问句<br/><span class='sub'>needs_rewrite / rewrite_question · context.py</span>"]
+    F["分发到执行器<br/><span class='sub'>_dispatch → GraphExecutor.run · graph_executor.py</span>"]
+    G["实体链接<br/><span class='sub'>EntityLinker.link · entity_linker.py</span>"]
+    H["意图分类（24 条规则）<br/><span class='sub'>IntentClassifier.classify · classifier.py</span>"]
+    I{"门槛判定<br/><span class='sub'>gate.decide · gate.py</span>"}
+    J["生成 Cypher（LLM，8s 预算）<br/><span class='sub'>NL2Cypher.generate · nl2cypher.py</span>"]
+    K["结构校验 V3 / V5 / V6 / V7 / V8<br/><span class='sub'>verify_schema · verification.py</span>"]
+    L["EXPLAIN 预演 + 计划算子检查<br/><span class='sub'>Neo4jGraph.explain · neo4j_graph.py</span>"]
+    M["只读执行（空则跑 fallback）<br/><span class='sub'>Neo4jGraph.execute · neo4j_graph.py</span>"]
+    N{"锚定校验：结果挂得住实体？<br/><span class='sub'>build_anchor_probe · gate.py</span>"}
+    O["截断探测 + 按意图组句<br/><span class='sub'>_probe_total / _phrased_text · graph_recall.py</span>"]
+    T["模板兜底：规则多跳 → 模板 Cypher → 句式<br/><span class='sub'>plan_hops · plan.py → build_query · cypher.py → format_answer · formatter.py</span>"]
+    Z["包装成 Answer：证据 / 耗时 / 路径 → 落库<br/><span class='sub'>GraphExecutor.run → answer · qa_service.py</span>"]
+
+    A --> B --> C
+    C -->|寒暄 / 安全 / 手写语句| R1
+    C -->|普通咨询| D
+    D -->|是| P
+    D -->|否| E
+    E --> F
+    F --> G --> H --> I
+    I -->|拦下：no_anchor / no_graph_intent| T
+    I -->|放行：intent_anchor| J
+    J --> K
+    K -->|不通过：带报错原文重试 1 次| J
+    K --> L --> M
+    M -->|结果为空| T
+    M --> N
+    N -->|不挂实体（mode 2 丢弃）| T
+    N -->|挂住了| O
+    O --> Z
+    T --> Z
+
+    classDef step fill:#ededed,stroke:#c4c4c4,stroke-width:1px,color:#1b1b1b;
+    classDef ask fill:#f7f7f7,stroke:#bdbdbd,stroke-width:1px,color:#1b1b1b;
+    classDef plain fill:#ffffff,stroke:#c4c4c4,stroke-width:1px,color:#1b1b1b;
+    class A,B,E,F,G,H,J,K,L,M,O,P,T,Z step;
+    class C,D,I,N ask;
+    class R1 plain;
