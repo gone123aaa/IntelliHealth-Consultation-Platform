@@ -21,11 +21,12 @@ from typing import Callable, Sequence
 
 from contexts.medical_qa.domain.model import DocumentChunk
 from contexts.medical_qa.domain.rag.chunker import ChunkingConfig, build_chunks
+from contexts.medical_qa.domain.rag.cleaning import clean_document
 from contexts.medical_qa.infrastructure.bm25_index import Bm25Index
 from contexts.medical_qa.infrastructure.config import Settings
 from contexts.medical_qa.infrastructure.embeddings import BgeM3Embedder
 from contexts.medical_qa.infrastructure.milvus_store import MilvusVectorStore
-from contexts.medical_qa.infrastructure.pdf_loader import list_pdfs, load_pdf, pdf_title
+from contexts.medical_qa.infrastructure.pdf_loader import list_pdfs, load_pdf_blocks, pdf_title
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,10 @@ class IngestReport:
         bm25_rows: 写入 BM25 索引的文档数。
         elapsed_s: 总耗时（秒）。
         skipped: 因无文本被跳过的文件名。
+        dropped_pages: 被判为抽取失败而丢掉的页数。
+        dropped_lines: 被当成页眉页脚删掉的行数。
+        dropped_ref_blocks: 被当成参考文献删掉的块数。
+        merged_hyphens: 合并掉的断行连字符数量。
     """
 
     files: int = 0
@@ -51,6 +56,10 @@ class IngestReport:
     bm25_rows: int = 0
     elapsed_s: float = 0.0
     skipped: list[str] = field(default_factory=list)
+    dropped_pages: int = 0
+    dropped_lines: int = 0
+    dropped_ref_blocks: int = 0
+    merged_hyphens: int = 0
 
     def as_dict(self) -> dict:
         """转换为可序列化字典。
@@ -113,16 +122,30 @@ def ingest(
     config = ChunkingConfig(size=settings.chunk_size, overlap=settings.chunk_overlap)
     all_chunks: list[DocumentChunk] = []
     for index, pdf in enumerate(pdfs, start=1):
-        pages = load_pdf(pdf)
+        pages = load_pdf_blocks(pdf)
         if not pages:
             report.skipped.append(pdf.name)
             say(f"[{index}/{len(pdfs)}] 跳过（无文本）：{pdf.name}")
             continue
-        chunks = build_chunks(pages, source=pdf.name, title=pdf_title(pdf), config=config)
+        # 入库前清理：丢乱码页、剔页眉页脚、切参考文献、合并断行
+        cleaned, stats = clean_document(pages)
+        report.dropped_pages += len(stats.dropped_pages)
+        report.dropped_lines += stats.dropped_lines
+        report.dropped_ref_blocks += stats.dropped_ref_blocks
+        report.merged_hyphens += stats.merged_hyphens
+        if not cleaned:
+            report.skipped.append(pdf.name)
+            say(f"[{index}/{len(pdfs)}] 跳过（清理后无文本）：{pdf.name}")
+            continue
+        chunks = build_chunks(cleaned, source=pdf.name, title=pdf_title(pdf), config=config)
         all_chunks.extend(chunks)
         report.files += 1
         report.pages += len(pages)
-        say(f"[{index}/{len(pdfs)}] {pdf.name}: {len(pages)} 页, {len(chunks)} 块")
+        say(
+            f"[{index}/{len(pdfs)}] {pdf.name}: {len(pages)} 页 → 剔行 {stats.dropped_lines}、"
+            f"乱码页 {len(stats.dropped_pages)}、参考文献块 {stats.dropped_ref_blocks}、"
+            f"断行 {stats.merged_hyphens}，{len(chunks)} 块"
+        )
 
     if not all_chunks:
         say("没有抽取到有效文本")

@@ -58,6 +58,32 @@ def _sentences(text: str) -> list[str]:
     return parts
 
 
+def _tail(chunk: str, overlap: int) -> str:
+    """取块尾的完整句子作为下一块的重叠部分。
+
+    以前直接 `chunk[-overlap:]`，按字符硬切，块首常从词中间开始
+    （实测出现 `As 以1 次/d…`，原文是 `GLP-1RAs` 被切断）。这里只收完整句子，
+    一句都放不下时宁可不重叠——「少一点上下文」比「半截单词」轻。
+
+    Args:
+        chunk: 刚落下的块。
+        overlap: 期望的重叠字符数上限。
+
+    Returns:
+        以句子边界开始的重叠文本；放不下时为空串。
+    """
+    if overlap <= 0:
+        return ""
+    picked: list[str] = []
+    length = 0
+    for sentence in reversed(_sentences(chunk)):
+        if length + len(sentence) > overlap:
+            break
+        picked.insert(0, sentence)
+        length += len(sentence)
+    return "".join(picked)
+
+
 def split_text(text: str, config: ChunkingConfig | None = None) -> list[str]:
     """按句子聚合把文本切成块。
 
@@ -82,8 +108,8 @@ def split_text(text: str, config: ChunkingConfig | None = None) -> list[str]:
         if length + len(sentence) > config.size and buffer:
             chunk = "".join(buffer).strip()
             chunks.append(chunk)
-            # 重叠：取上一块尾部 overlap 个字符，保证跨块语义连续
-            tail = chunk[-config.overlap :] if config.overlap > 0 else ""
+            # 重叠：只取上一块的完整尾句，保证下一块不从词中间开始
+            tail = _tail(chunk, config.overlap)
             buffer = [tail] if tail else []
             length = len(tail)
         buffer.append(sentence)

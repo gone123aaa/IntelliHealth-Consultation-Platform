@@ -32,11 +32,18 @@ def test_split_empty_text():
     assert split_text("   \n\n " ) == []
 
 
-def test_overlap_between_chunks():
-    chunks = split_text(TEXT, ChunkingConfig(size=45, overlap=15, min_chars=5))
+def test_overlap_starts_on_sentence_boundary():
+    # 重叠只取完整尾句：放得下就整句带过来，放不下就宁可不重叠，
+    # 绝不能从句中（尤其单词中间）开始——实测旧实现产出过 `As 以1 次/d…`
+    chunks = split_text(TEXT, ChunkingConfig(size=45, overlap=40, min_chars=5))
     assert len(chunks) >= 2
-    # 后一块开头应能在前一块结尾附近找到重叠内容
-    assert chunks[1][:4] in chunks[0]
+    for chunk in chunks[1:]:
+        assert chunk[0] not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    # 能重叠时，重叠部分必须是上一块的完整后缀
+    chunks = split_text(TEXT, ChunkingConfig(size=45, overlap=20, min_chars=5))
+    head = chunks[1]
+    overlap = next((head[:n] for n in range(len(head), 0, -1) if head[:n] in chunks[0]), "")
+    assert overlap == "" or chunks[0].endswith(overlap)
 
 
 def test_build_chunks_metadata_and_ids():
