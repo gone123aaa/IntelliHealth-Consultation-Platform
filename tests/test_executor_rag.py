@@ -90,8 +90,8 @@ def test_rag_mode_degrades_when_llm_unavailable():
 def test_rag_mode_records_stage_timings():
     service = make_service(rag=make_rag())
     answer = service.answer("高血压怎么控制", mode="rag")
-    assert "retrieve" in answer.timings
-    assert "compose" in answer.timings
+    # 生成与护栏是两次独立的模型调用，必须分开计时（否则看不出慢在哪一段）
+    assert {"retrieve", "generate", "guard", "compose"} <= set(answer.timings)
     assert all(value >= 0 for value in answer.timings.values())
 
 

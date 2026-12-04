@@ -39,6 +39,18 @@ logger = logging.getLogger(__name__)
 
 MAX_ANSWER_CHARS = 900
 
+
+def _ms(started: float) -> int:
+    """计算自 started 起经过的毫秒数。
+
+    Args:
+        started: `time.perf_counter()` 的起点。
+
+    Returns:
+        非负毫秒数。
+    """
+    return int((time.perf_counter() - started) * 1000)
+
 # 两路检索都失败时的文案：说「服务不可用」，不说「没有资料」（需求 12.2）
 RETRIEVAL_DOWN_ANSWER = "资料检索暂时不可用，无法为您查找依据，请稍后再试。"
 
@@ -147,13 +159,16 @@ class RagAnswerService:
             )
 
         used_llm = False
+        generate_ms = 0
         if self._llm is not None and getattr(self._llm, "available", False):
             try:
+                started_llm = time.perf_counter()
                 text = self._llm.complete(
                     RAG_SYSTEM,
                     build_user_prompt(question, hits, history=transcript_text),
                     temperature=0.2,
                 )
+                generate_ms = _ms(started_llm)
                 text = self._clean(text)
                 used_llm = True
             except Exception as exc:
@@ -168,7 +183,8 @@ class RagAnswerService:
         if not used_llm:
             notes.append("回答生成组件不可用，以上为资料原文摘录。")
 
-        text = self._apply_checks(text, hits, notes)
+        # 「生成」与「核查」是两次独立的模型调用，分开计时才能看出慢在哪一段
+        text, guard_ms = self._apply_checks(text, hits, notes)
 
         text = text.strip()
         if notes:
@@ -190,12 +206,14 @@ class RagAnswerService:
             elapsed_ms=int((time.perf_counter() - started) * 1000),
             timings={
                 "retrieve": retrieve_ms,
+                "generate": generate_ms,
+                "guard": guard_ms,
                 "compose": max(0, int((time.perf_counter() - started) * 1000) - retrieve_ms),
             },
         )
 
     # --- 内部 ---
-    def _apply_checks(self, text: str, hits: Sequence[DocumentHit], notes: list[str]) -> str:
+    def _apply_checks(self, text: str, hits: Sequence[DocumentHit], notes: list[str]) -> tuple[str, int]:
         """清洗引用并核对依据（需求 12.5）。
 
         检查过程本身失败**不得阻断问答**：吞掉异常，改为在 notes 里说明「未能核对」。
@@ -207,8 +225,9 @@ class RagAnswerService:
             notes: 需要追加说明的列表。
 
         Returns:
-            清洗后的正文；检查失败时返回原文。
+            (清洗后的正文, 核查耗时毫秒)；检查失败时返回原文。
         """
+        started = time.perf_counter()
         try:
             check = sanitize_citations(text, len(hits))
             text = check.text
@@ -220,7 +239,8 @@ class RagAnswerService:
         except Exception:
             logger.warning("grounding check failed", exc_info=True)
             notes.append("本次未能完成回答依据核对，请谨慎参考。")
-        return text
+        return text, _ms(started)
+
     @staticmethod
     def _clean(text: str) -> str:
         """清理模型输出中的代码块标记与多余前缀。
