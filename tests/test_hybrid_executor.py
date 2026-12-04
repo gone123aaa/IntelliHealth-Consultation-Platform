@@ -281,13 +281,13 @@ UNGROUNDED = '{"grounded": false, "unsupported": ["高血压可手术根治"], "
 def test_blocked_document_part_keeps_graph_facts():
     llm = VerdictLLM("高血压常见头痛、头晕，且可手术根治。[1]", UNGROUNDED)
     answer = make_executor(GOOD_SEGMENT, llm=llm).run(ctx())
-    # 图谱事实是结构化数据、有出处，仍然给；文献综合部分不予展示
+    # 图谱事实是结构化数据、有出处，仍然给；文献综合部分不予展示，也不再列文献证据
     assert answer.status is AnswerStatus.DEGRADED
     assert answer.blocked is True
     assert "头痛" in answer.text
     assert "手术根治" not in answer.text
     assert any("文献部分" in note for note in answer.notes)
-    assert {item.kind for item in answer.evidence} == {EvidenceKind.GRAPH, EvidenceKind.DOCUMENT}
+    assert {item.kind for item in answer.evidence} == {EvidenceKind.GRAPH}
 
 
 def test_blocked_without_graph_facts_is_insufficient():
@@ -296,7 +296,7 @@ def test_blocked_without_graph_facts_is_insufficient():
     assert answer.status is AnswerStatus.INSUFFICIENT
     assert answer.blocked is True
     assert "已不予展示" in answer.text
-    # 被拦的句子只会以「引号证据」的形式出现一次，模型原文不展示
-    assert answer.text.count("手术根治") == 1
-    assert "「高血压可手术根治」" in answer.text
+    # 被拦的句子不再出现在正文里（只进日志），模型原文也不展示
+    assert "手术根治" not in answer.text
     assert "头痛、头晕" not in answer.text
+    assert answer.evidence == ()

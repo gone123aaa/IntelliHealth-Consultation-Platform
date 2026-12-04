@@ -135,16 +135,17 @@ def test_rag_blocks_answer_when_guardrail_finds_fabrication():
     )
     service = RagAnswerService(StubRetriever([make_hit()]), llm)
     answer = service.answer("高血压能治好吗")
-    # 拦截：模型答案与资料摘录都不展示，只留一句说明 + 被拦下的句子
+    # 拦截：模型答案与资料摘录都不展示，正文只有一句说明
     assert answer.blocked is True
     assert answer.status is AnswerStatus.INSUFFICIENT
     assert "已不予展示" in answer.text
-    assert "可以手术根治" in answer.text
+    # 被拦的句子不进正文（只进日志与 disputed 字段），否则等于把错误断言又展示一次
+    assert "可以手术根治" not in answer.text
     assert "进口特效药" not in answer.text
     assert "资料原文" not in answer.text
     assert answer.disputed == ("可以手术根治",)
-    # 证据仍然列出：那是「查过哪些资料」，不是答案正文
-    assert answer.evidence
+    # 拦截后不给文献证据：底下挂着依据、上面写着「已不予展示」是自相矛盾
+    assert answer.evidence == ()
 
 
 def test_rag_extractive_answer_skips_guardrail():

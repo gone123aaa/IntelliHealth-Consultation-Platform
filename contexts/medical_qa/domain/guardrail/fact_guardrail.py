@@ -63,10 +63,10 @@ FACT_CHECK_USER = """请核查下面答案的事实性。
    {{"grounded": true 或 false, "unsupported": ["无依据的具体陈述1", "无依据的具体陈述2"], "reason": "一句话说明"}}
 """
 
-# 拦截后正文只有这一句说明（不展示模型原文，也不贴资料摘录）
-BLOCKED_TEXT = "本次生成的回答有 {count} 处内容无法在资料中核实，已不予展示。"
-BLOCKED_TEXT_NO_ITEMS = "本次生成的回答未通过资料核实，已不予展示。"
-BLOCKED_EXAMPLES = "未通过核实的具体陈述包括：{examples}{more}。"
+# 拦截后正文只有这一句说明。**不列被拦的具体句子**：把「高血压可手术根治」这种错误断言
+# 换个位置展示一遍，等于又传播了一次；具体清单只写日志（见 check()）。
+BLOCKED_TEXT = "本次生成的回答有 {count} 处具体医学事实无法在资料中核实，已不予展示。"
+BLOCKED_TEXT_NO_ITEMS = "本次生成的回答未能在资料中核实，已不予展示。"
 # 核查本身失败（超时／非 JSON）时的提示：放行，但不许静默
 FAILURE_NOTE = "本次未完成回答依据核对，请谨慎参考。"
 UNSUPPORTED_NOTE = BLOCKED_TEXT_NO_ITEMS
@@ -126,11 +126,7 @@ class GuardrailVerdict:
             return None
         if not self.unsupported:
             return BLOCKED_TEXT_NO_ITEMS
-        examples = "、".join(f"「{item}」" for item in self.unsupported[:2])
-        more = f" 等 {len(self.unsupported)} 处" if len(self.unsupported) > 2 else ""
-        return BLOCKED_TEXT.format(count=len(self.unsupported)) + BLOCKED_EXAMPLES.format(
-            examples=examples, more=more
-        )
+        return BLOCKED_TEXT.format(count=len(self.unsupported))
 
     @property
     def failure_note(self) -> str | None:
@@ -218,6 +214,9 @@ class FactGuardrail:
         )
         # 两个信号取「或」：列了没依据的句子，或结论直接是 false，都算没过
         grounded = bool(parsed.get("grounded", True)) and not unsupported
+        if unsupported:
+            # 被拦下的句子不进对外文案，只在这里留档：排查误杀时唯一的线索
+            logger.info("guardrail flagged %d unsupported claim(s): %s", len(unsupported), unsupported)
         return GuardrailVerdict(
             grounded=grounded,
             unsupported=unsupported,

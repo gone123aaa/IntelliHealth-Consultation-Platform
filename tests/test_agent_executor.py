@@ -153,6 +153,16 @@ def test_step_budget_is_enforced():
     # 没有最终正文时用检索结果摘要兜底
     assert answer.status is AnswerStatus.OK
     assert "高血压" in answer.text
+    assert answer.degraded is True
+
+
+def test_single_tool_failure_does_not_mark_degraded():
+    """单次工具失败只是过程瑕疵：还有别的工具可用，trace 里也看得见，不算降级。"""
+    outcomes = {"graph_template": ToolOutcome(text="工具调用失败", ok=False, note="boom")}
+    answer = make_executor([CALL_TURN, ANSWER_TURN], outcomes).run(ctx())
+    assert answer.status is AnswerStatus.OK
+    assert answer.degraded is False
+    assert any("工具调用失败" in note for note in answer.notes)
 
 
 def test_tool_call_budget_is_enforced():
@@ -174,6 +184,8 @@ def test_timeout_stops_loop():
     assert any("时间上限" in note for note in answer.notes)
     assert answer.trace == ()
     assert executor._llm.calls == 0
+    # 用已有信息作答 = 降了一档
+    assert answer.degraded is True
 
 
 def test_remaining_budget_is_passed_to_model():
@@ -274,6 +286,8 @@ def test_missing_llm_falls_back_immediately():
     executor = AgentExecutor(None, StubToolBox(), fallback=Fallback())
     answer = executor.run(ctx())
     assert answer.text == "回退答案"
+    # 退回固定编排本身就是降级：答案不再来自模型自主规划
+    assert answer.degraded is True
 
 
 def test_no_llm_and_no_fallback_is_error():

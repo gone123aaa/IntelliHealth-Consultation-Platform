@@ -64,6 +64,10 @@ OPEN_PLACEHOLDER = (
 
 UNSUPPORTED_MODE_REPLY = "不支持的问答模式，请使用 auto / rag / graph / hybrid / agent。"
 
+# 被事实护栏拦下的答案缓存多久（秒）。短 TTL 是为了「同一句话短时间内行为一致」，
+# 又不能把一次误杀固化成十分钟的定论。
+BLOCKED_CACHE_TTL_S = 60
+
 
 def cache_key(mode: Mode, text: str) -> str:
     """构造回答缓存键。
@@ -311,9 +315,14 @@ class QAService:
             if (self._singleflight and allow_cache)
             else compute()
         )
-        # 仅缓存正常回答，降级/异常结果不缓存，避免故障被固化
-        if allow_cache and answer.status is AnswerStatus.OK:
-            self._write_cache(key, answer)
+        # 正常回答缓存到默认 TTL；被事实护栏拦下的答案也缓存，但只留 60 秒——
+        # 同一句话一分钟内行为要一致（刷新一次就换答案，演示时无法解释），
+        # 而一次误杀也不该被固化十分钟。降级/异常结果仍然不缓存，避免故障被固化。
+        if allow_cache:
+            if answer.blocked:
+                self._write_cache(key, answer, ttl_s=BLOCKED_CACHE_TTL_S)
+            elif answer.status is AnswerStatus.OK:
+                self._write_cache(key, answer)
         return replace(
             answer,
             mode=parsed.value,
@@ -405,17 +414,18 @@ class QAService:
         except Exception:
             return None
 
-    def _write_cache(self, key: str, answer: Answer) -> None:
+    def _write_cache(self, key: str, answer: Answer, ttl_s: int | None = None) -> None:
         """写入缓存，缓存自身异常不影响主流程。
 
         Args:
             key: 归一化问题文本。
             answer: 待缓存回答。
+            ttl_s: 本条记录的过期秒数；None 使用缓存默认值。
         """
         if self._cache is None:
             return
         try:
-            self._cache.set(key, answer)
+            self._cache.set(key, answer, ttl_s=ttl_s)
         except Exception:
             return
 

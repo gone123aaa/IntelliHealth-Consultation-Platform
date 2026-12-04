@@ -166,6 +166,35 @@ def test_cache_does_not_store_errors():
     assert len(cache) == 0
 
 
+def test_blocked_answer_is_cached_with_short_ttl():
+    """被护栏拦下的答案也进缓存，但只留 60 秒。
+
+    「同一句话点两次得到两个结论」在演示里无法解释；可是一次误杀也不该被固化十分钟。
+    """
+    from contexts.medical_qa.application.rag_service import RagAnswerService
+    from tests.fake_ports import FakeCache
+    from tests.test_rag_service import UNGROUNDED, StubRetriever, VerdictLLM, make_hit
+
+    cache = FakeCache()
+    rag = RagAnswerService(
+        StubRetriever([make_hit()]), VerdictLLM("高血压可以手术根治[1]。", UNGROUNDED)
+    )
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=FakeGraph(),
+        rag=rag,
+        cache=cache,
+    )
+    first = service.answer("高血压能治好吗", mode="rag")
+    assert first.blocked is True
+    assert cache.ttls["rag::高血压能治好吗"] == 60
+
+    second = service.answer("高血压能治好吗", mode="rag")
+    assert second.cached is True
+    assert second.blocked is True
+
+
 # --- 12.4 缓存属于性能优化，坏了不能让问答不可用 ---
 
 

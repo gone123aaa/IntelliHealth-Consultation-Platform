@@ -185,7 +185,8 @@ class HybridExecutor:
                 notes.append("回答生成组件不可用，以上为资料原文摘录")
 
             if verdict is not None and verdict.blocked:
-                # 文献段有编造：文献部分不展示。图谱事实是结构化数据、有出处，仍然给。
+                # 文献段有编造：文献部分不展示，也不再列文献证据（那批文献支撑的答案已被打回）。
+                # 图谱事实是结构化数据、有出处，仍然给。
                 if facts:
                     notes.append(
                         f"文献部分有 {len(verdict.unsupported)} 处内容无法在资料中核实，未予展示。"
@@ -195,7 +196,6 @@ class HybridExecutor:
                 else:
                     text = verdict.block_text or ""
                     status = AnswerStatus.INSUFFICIENT
-                evidence.extend(self._doc_evidence(hits, min(self._evidence_limit, len(hits))))
                 return self._answer(
                     ctx,
                     text,

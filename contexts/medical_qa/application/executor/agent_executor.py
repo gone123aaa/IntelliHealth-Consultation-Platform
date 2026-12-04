@@ -177,11 +177,17 @@ class AgentExecutor:
         messages.append({"role": "user", "content": ctx.text})
         content = ""
         finished = False
+        # 降级的三种情形：预算/步数耗尽、正文空用摘要代替、退回固定编排。
+        # 单次工具调用失败不算——还有别的工具可用，且 trace 里看得见。
+        degraded = False
+        stopped_early = False
 
         for step in range(self._max_steps):
             remaining = self._remaining(started)
             if remaining <= MIN_CALL_SECONDS:
                 notes.append("已达时间上限，基于已获取的信息作答")
+                degraded = True
+                stopped_early = True
                 break
             try:
                 turn = self._llm.complete_with_tools(
@@ -196,6 +202,8 @@ class AgentExecutor:
                 if self._remaining(started) <= MIN_CALL_SECONDS:
                     # 是预算耗尽导致的超时，不是模型不可用：用已有结果作答
                     notes.append("模型调用超时，基于已获取的信息作答")
+                    degraded = True
+                    stopped_early = True
                     break
                 return self._fallback_answer(
                     ctx, notes + ["工具调用不可用，已回退到固定多跳编排"], started
@@ -209,7 +217,10 @@ class AgentExecutor:
             messages.extend(self._tool_messages(ctx, turn, trace, evidence, notes, paths))
 
         if not finished:
-            notes.append("已达步数上限，基于已获取的信息作答")
+            degraded = True
+            # 预算耗尽时已经说明过原因，不要再补一句「步数上限」自相矛盾
+            if not stopped_early:
+                notes.append("已达步数上限，基于已获取的信息作答")
 
         elapsed = _ms(started)
         graph_path, gate = _graph_trace(paths, trace)
@@ -218,6 +229,7 @@ class AgentExecutor:
             if titles:
                 content = f"根据检索到的信息：{'、'.join(dict.fromkeys(titles))}。"
                 notes.append("模型未给出正文，已用检索结果摘要代替")
+                degraded = True
             else:
                 return self._answer(
                     ctx,
@@ -228,6 +240,7 @@ class AgentExecutor:
                     trace=trace,
                     graph_path=graph_path,
                     gate=gate,
+                    degraded=degraded,
                 )
 
         if any(not call.ok for call in trace):
@@ -243,6 +256,7 @@ class AgentExecutor:
             trace=trace,
             graph_path=graph_path,
             gate=gate,
+            degraded=degraded,
         )
 
     # --- 内部 ---
@@ -347,6 +361,7 @@ class AgentExecutor:
                 AnswerStatus.ERROR,
                 timings={"agent": _ms(started)},
                 notes=notes,
+                degraded=True,
             )
         try:
             answer = self._fallback.run(ctx)
@@ -357,12 +372,15 @@ class AgentExecutor:
                 AnswerStatus.ERROR,
                 timings={"agent": _ms(started)},
                 notes=notes + [exc.code],
+                degraded=True,
             )
+        # 退回固定编排本身就是降级：答案来自确定性跳序，不再是模型自主规划
         return replace(
             answer,
             mode=ctx.mode.value,
             timings={"agent": _ms(started), **dict(answer.timings)},
             notes=tuple(dict.fromkeys([*answer.notes, *notes])),
+            degraded=True,
         )
 
     def _answer(
@@ -377,6 +395,7 @@ class AgentExecutor:
         trace: list[ToolCall] | None = None,
         graph_path: str = "none",
         gate: str | None = None,
+        degraded: bool = False,
     ) -> Answer:
         """构造工具调用模式的 Answer。
 
@@ -390,6 +409,7 @@ class AgentExecutor:
             trace: 调用轨迹。
             graph_path: 本次调用过的图谱路径（template / nl2cypher / none）。
             gate: 生成结果被锚定校验丢弃时的原因，其余情况为空。
+            degraded: 是否降级（预算/步数耗尽、正文空用摘要代替、退回固定编排）。
 
         Returns:
             填好公共字段的 Answer。
@@ -401,6 +421,7 @@ class AgentExecutor:
             evidence=evidence,
             disclaimer=DISCLAIMER,
             mode=ctx.mode.value,
+            degraded=degraded,
             timings=dict(timings),
             notes=tuple(dict.fromkeys(note for note in notes if note)),
             trace=tuple(trace or ()),

@@ -194,14 +194,14 @@ class RagAnswerService:
         }
 
         if verdict is not None and verdict.blocked:
-            # 有编造：不展示模型答案，也不拿资料原文凑一个「答案」冒充回答。
-            # 证据仍然列出——那是「我查过哪些资料」，不是答案正文。
+            # 有编造：模型答案不展示，也不贴资料摘录、不列文献证据——
+            # 底下挂着 6 条依据、上面写着「已不予展示」，是自相矛盾的。
             return replace(
                 Answer(
                     text=verdict.block_text or "",
                     status=AnswerStatus.INSUFFICIENT,
                     route=Route.RAG,
-                    evidence=self._evidence(hits, min(self._evidence_limit, len(hits))),
+                    evidence=(),
                     blocked=True,
                     disputed=verdict.unsupported,
                 ),

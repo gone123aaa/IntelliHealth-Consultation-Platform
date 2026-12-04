@@ -125,6 +125,7 @@ class FakeLLM:
 class FakeCache:
     def __init__(self) -> None:
         self.data: dict[str, Answer] = {}
+        self.ttls: dict[str, int | None] = {}
         self.hits = 0
 
     def get(self, key: str) -> Answer | None:
@@ -135,9 +136,11 @@ class FakeCache:
 
     def set(self, key: str, value: Answer, ttl_s: int | None = None) -> None:
         self.data[key] = value
+        self.ttls[key] = ttl_s
 
     def clear(self) -> None:
         self.data.clear()
+        self.ttls.clear()
 
 
 def make_entity(name: str = "高血压", label: EntityLabel = EntityLabel.DISEASE) -> Entity:
