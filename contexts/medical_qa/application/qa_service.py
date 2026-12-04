@@ -319,11 +319,11 @@ class QAService:
         )
         # 正常回答缓存到默认 TTL；被事实护栏拦下的答案也缓存，但只留 60 秒——
         # 同一句话一分钟内行为要一致（刷新一次就换答案，演示时无法解释），
-        # 而一次误杀也不该被固化十分钟。降级/异常结果仍然不缓存，避免故障被固化。
+        # 而一次误杀也不该被固化十分钟。降级/异常结果不缓存。
         if allow_cache:
             if answer.blocked:
                 self._write_cache(key, answer, ttl_s=BLOCKED_CACHE_TTL_S)
-            elif answer.status is AnswerStatus.OK:
+            elif answer.status is AnswerStatus.OK and not answer.degraded:
                 self._write_cache(key, answer)
         return replace(
             answer,

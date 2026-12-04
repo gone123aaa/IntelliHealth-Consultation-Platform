@@ -883,6 +883,67 @@
   color: var(--ink-faint);
 }
 
+/* --- 演示题（按模式的那 4 条） --- */
+.promptWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.demoChips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+/* 配对的两枚要和普通题排在同一行，箭头只做视觉提示 */
+.demoRow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+
+.demoOrdinal {
+  margin-right: 4px;
+  color: var(--amber);
+}
+
+.demoArrow {
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+}
+
+/* 追问那条：虚线，提示它必须接着上一句才有意义 */
+.promptChip[data-follow='true'] {
+  border-style: dashed;
+  color: var(--ink-soft);
+}
+
+/* 每一条「该看页面哪一块」：现场讲解照着念，所以铺开而不是塞进 tooltip */
+.demoNotes {
+  margin-top: var(--sp-1);
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-12);
+  line-height: 1.7;
+  color: var(--ink-faint);
+}
+
+.demoBonus {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px dashed var(--rice-line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 /* --- 输入 --- */
 /* 贴底的一条：模式控件 + 输入卡。上缘用渐变把内容淡出，不切一条硬线 */
 .composerBar {

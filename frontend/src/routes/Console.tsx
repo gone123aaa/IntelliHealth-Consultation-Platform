@@ -11,7 +11,7 @@ import {
   renameConversation,
 } from '../lib/api'
 import { prefersReducedMotion } from '../lib/motion'
-import { MODE_GUIDES, PROMPT_GROUPS, fitsMode, type ConsoleMode } from '../lib/prompts'
+import { DEMO_PROMPTS, MODE_GUIDES, PROMPT_GROUPS, fitsMode, type ConsoleMode } from '../lib/prompts'
 import { useSession } from '../lib/session'
 import {
   MODE_LABELS,
@@ -195,6 +195,8 @@ export default function Console() {
   const [hasNewAnswer, setHasNewAnswer] = useState(false)
   const threadRef = useRef<HTMLDivElement>(null)
   const [group, setGroup] = useState(PROMPT_GROUPS[0].id)
+  /** 参考问题默认给「本模式的演示题」，按能力分组是第二视图 */
+  const [promptView, setPromptView] = useState<'mode' | 'groups'>('mode')
   /** 对话开始后参考问题不再常驻，改成输入框上方一个可开合的面板 */
   const [promptsOpen, setPromptsOpen] = useState(false)
   const [railError, setRailError] = useState<string | null>(null)
@@ -464,8 +466,111 @@ export default function Console() {
     })
   }
 
-  /** 参考问题：空态直接铺开；对话开始后收进下面这个可开合的面板 */
-  const promptsNode = (
+  /** 点一枚参考问题：先收起面板再发（对话开始后面板是浮层） */
+  const sendPrompt = (text: string) => {
+    setPromptsOpen(false)
+    void send(text, mode)
+  }
+
+  /** 视图切换：演示题（默认）/ 按能力分组 */
+  const promptViewSwitch = (
+    <div className={styles.promptGroups} role="tablist" aria-label="参考问题视图">
+      {(
+        [
+          ['mode', '演示题'],
+          ['groups', '按能力'],
+        ] as const
+      ).map(([value, label]) => (
+        <button
+          key={value}
+          type="button"
+          role="tab"
+          aria-selected={promptView === value}
+          className={styles.promptGroup}
+          data-active={promptView === value}
+          onClick={() => setPromptView(value)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+
+  /**
+   * 演示题视图：当前模式的 4 条（配对那条显示成两枚），下面是「这一题看哪里」。
+   *
+   * 为什么把 `watch` 铺开而不是塞进 tooltip：现场讲解时没人会去悬停等提示，
+   * 而这一列正是「这个模式到底演示了什么」的答案。
+   */
+  const demoItems = DEMO_PROMPTS[mode]
+  const demoLead = demoItems.filter((item) => !item.bonus)
+  const demoBonus = demoItems.filter((item) => item.bonus)
+  const ORDINALS = ['①', '②', '③', '④', '⑤']
+  const hasFollowUp = demoLead.some((item) => item.follow_up)
+  const demoNode = (
+    <div className={styles.prompts} aria-label="演示题">
+      <div className={styles.demoChips}>
+        {demoLead.map((item, index) => (
+          <div key={item.text} className={styles.demoRow}>
+            <button
+              type="button"
+              className={styles.promptChip}
+              onClick={() => sendPrompt(item.text)}
+              title={item.watch}
+            >
+              <span className={styles.demoOrdinal}>{ORDINALS[index]}</span>
+              {item.text}
+            </button>
+            {item.follow_up && (
+              <>
+                <span className={styles.demoArrow} aria-hidden="true">→</span>
+                <button
+                  type="button"
+                  className={styles.promptChip}
+                  data-follow="true"
+                  onClick={() => sendPrompt(item.follow_up as string)}
+                  title="接着上一句问：先点左边那条"
+                >
+                  {item.follow_up}
+                </button>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+      {hasFollowUp && (
+        <p className={styles.promptHint}>带 → 的两枚要连着点：先点前一条，再点后一条。</p>
+      )}
+      <ol className={styles.demoNotes}>
+        {demoLead.map((item, index) => (
+          <li key={item.text}>
+            <span className={styles.demoOrdinal}>{ORDINALS[index]}</span>
+            {item.watch}
+          </li>
+        ))}
+      </ol>
+      {demoBonus.length > 0 && (
+        <div className={styles.demoBonus}>
+          <p className={styles.promptHint}>备选（不在这 4 条主线上）</p>
+          {demoBonus.map((item) => (
+            <button
+              key={item.text}
+              type="button"
+              className={styles.promptChip}
+              data-blocked="true"
+              onClick={() => sendPrompt(item.text)}
+              title={item.watch}
+            >
+              {item.text}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+
+  /** 按能力分组：原来那套九组参考问题 */
+  const groupsNode = (
     <div className={styles.prompts} aria-label="参考问题">
       <div className={styles.promptGroups}>
         {PROMPT_GROUPS.map((item) => (
@@ -520,6 +625,14 @@ export default function Console() {
         </div>
       )}
       {activeGroup.hint && <p className={styles.promptHint}>{activeGroup.hint}</p>}
+    </div>
+  )
+
+  /** 参考问题：空态直接铺开；对话开始后收进下面这个可开合的面板 */
+  const promptsNode = (
+    <div className={styles.promptWrap}>
+      {promptViewSwitch}
+      {promptView === 'mode' ? demoNode : groupsNode}
     </div>
   )
 

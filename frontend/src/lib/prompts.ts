@@ -1,15 +1,17 @@
 /**
  * 控制台的参考问题与模式说明。
  *
- * 两个用途：
- * 1. 提问前给参考——按「常规关系 / 交集 / 比较 / 属性 / 多轮叠加 / 多轮翻页 / 模板兜底 /
- *    查空与叫法 / 边界」九组排列，成对出现的两组（叠加、翻页）要在同一条会话里连着点。
- * 2. 空态时解释当前模式在做什么，避免切了选项卡却不知道差别在哪。
+ * 三个用途：
+ * 1. **演示题单（默认视图）**：按当前模式给 4 个条目，每个条目带 `watch`（该看页面哪一块）
+ *    与 `why`（为什么选它）；成对的那一条带 `follow_up`，要在同一条会话里连着点。
+ *    实测耗时写在 `why` 里，来自 2026-12-04 的逐条探测。
+ * 2. 按能力探索：常规关系 / 交集 / 比较 / 属性 / 多轮叠加 / 多轮翻页 / 模板兜底 /
+ *    查空与叫法 / 边界 九组，走不通的排第二段（淡字、虚线），点了照样发送。
+ * 3. 空态时解释当前模式在做什么，避免切了选项卡却不知道差别在哪。
  *
- * 参考问题按模式分两段：当前模式走不通的排在第二段（淡字、虚线），点了照样发送，
- * 失败由平台自己说明。哪条走得通不是人判断的——`scripts/probe_prompts.py` 用
- * 实体链接器、意图分类、资格门槛、BM25 与真实召回逐条量出来，写进 `prompts.data.json`
- * （`graph` 管「能不能答」，`path` 管「怎么答的」）。
+ * 能力标注（`graph` / `rag` / `path`）不是人写的：`scripts/probe_prompts.py` 用实体链接器、
+ * 意图分类、资格门槛与真实召回逐条量出来，写回 `prompts.data.json`。改题后跑一次
+ * `python scripts/probe_prompts.py --write`。
  *
  * 边界样例的措辞刻意不写「一定会失败」：平台有时给依据不足，有时直接拒答，
  * 两种都算正常，写死了反而会被现实打脸。
@@ -62,6 +64,39 @@ export function fitsMode(item: PromptItem, mode: ConsoleMode): boolean {
   if (mode === 'graph') return item.graph === 'ok'
   // 文献、双路、工具三路都会检索文献：只有「语料里根本没有」才算不行
   return item.rag !== 'missing'
+}
+
+/** 一条演示题：题面 + 该看页面哪一块 + 为什么选它；配对题多一个追问句。 */
+export interface DemoItem {
+  text: string
+  /** 该看页面哪一块（演示时照着念的一句话）。 */
+  watch: string
+  /** 为什么选它，含实测耗时。 */
+  why?: string
+  /** 配对追问：单独看没有实体，必须接着上一句问。 */
+  follow_up?: string
+  /** 备选题：不在 4 条主线上，单独一行展示。 */
+  bonus?: boolean
+  graph?: 'ok' | 'blocked'
+  rag?: 'missing'
+  path?: 'template' | 'nl2cypher' | 'page' | 'none'
+}
+
+const demoData = promptData as typeof promptData & {
+  demo?: Record<ConsoleMode, DemoItem[]>
+}
+
+/**
+ * 演示题单：按模式取，来源与能力标注都在 `prompts.data.json` 的 `demo` 段。
+ *
+ * 默认视图用它，因为「每个模式能演示什么」比「按能力分组」更贴近现场：
+ * 讲解的人只需要知道点哪几枚、每枚看哪一块。
+ */
+export const DEMO_PROMPTS: Record<ConsoleMode, DemoItem[]> = {
+  rag: demoData.demo?.rag ?? [],
+  graph: demoData.demo?.graph ?? [],
+  hybrid: demoData.demo?.hybrid ?? [],
+  agent: demoData.demo?.agent ?? [],
 }
 
 export interface ModeGuide {

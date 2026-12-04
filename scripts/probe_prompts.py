@@ -42,6 +42,28 @@ from contexts.medical_qa.interfaces.container import build_container  # noqa: E4
 DATA = ROOT / "frontend" / "src" / "lib" / "prompts.data.json"
 
 
+def _demo_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """取出 `demo` 段里所有模式下的条目。
+
+    演示题按模式组织（`{"rag": [...], "graph": [...]}`），不是一个 groups 列表；
+    这里摊平，好让同一套体检逻辑覆盖到它们——否则演示题的能力标注会一直是手写的。
+
+    Args:
+        payload: `prompts.data.json` 的完整内容。
+
+    Returns:
+        摊平后的条目列表；没有 demo 段时返回空列表。
+    """
+    demo = payload.get("demo") or {}
+    return [
+        item
+        for mode, items in demo.items()
+        if mode != "_note" and isinstance(items, list)
+        for item in items
+        if isinstance(item, dict) and "text" in item
+    ]
+
+
 def measure(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """逐条重算 graph / rag 标注。
 
@@ -137,44 +159,44 @@ def main() -> int:
     args = parser.parse_args()
 
     payload = json.loads(DATA.read_text(encoding="utf-8"))
-    flat = [item for group in payload["groups"] for item in group["items"]]
+    group_items = [item for group in payload["groups"] for item in group["items"]]
+    demo_items = _demo_items(payload)
+    flat = [*group_items, *demo_items]
     measured = {row["text"]: row for row in measure(flat)}
     paths = measure_paths(payload["groups"]) if args.paths else {}
 
     mismatches: list[str] = []
-    for group in payload["groups"]:
-        for item in group["items"]:
-            row = measured[item["text"]]
-            path = paths.get(item["text"], {})
-            print(
-                f"{row['graph']:<8} {row['rag']:<8} {path.get('path', '-'):<10} "
-                f"{row['intent']:<24} {item['text']}"
+    for item in flat:
+        row = measured[item["text"]]
+        path = paths.get(item["text"], {})
+        print(
+            f"{row['graph']:<8} {row['rag']:<8} {path.get('path', '-'):<10} "
+            f"{row['intent']:<24} {item['text']}"
+        )
+        if row["graph"] != item.get("graph"):
+            mismatches.append(
+                f"{item['text']}: graph 标注 {item.get('graph')} → 实测 {row['graph']}"
+                f"（{row['reason']}）"
             )
-            if row["graph"] != item.get("graph"):
-                mismatches.append(
-                    f"{item['text']}: graph 标注 {item.get('graph')} → 实测 {row['graph']}"
-                    f"（{row['reason']}）"
-                )
-            declared_rag = item.get("rag", "ok")
-            if row["rag"] != declared_rag:
-                mismatches.append(f"{item['text']}: rag 标注 {declared_rag} → 实测 {row['rag']}")
-            if path and path["path"] != item.get("path"):
-                mismatches.append(
-                    f"{item['text']}: path 标注 {item.get('path')} → 实测 {path['path']}"
-                )
+        declared_rag = item.get("rag", "ok")
+        if row["rag"] != declared_rag:
+            mismatches.append(f"{item['text']}: rag 标注 {declared_rag} → 实测 {row['rag']}")
+        if path and path["path"] != item.get("path"):
+            mismatches.append(
+                f"{item['text']}: path 标注 {item.get('path')} → 实测 {path['path']}"
+            )
 
     if args.write:
-        for group in payload["groups"]:
-            for item in group["items"]:
-                row = measured[item["text"]]
-                item["graph"] = row["graph"]
-                if row["rag"] == "missing":
-                    item["rag"] = "missing"
-                else:
-                    item.pop("rag", None)
-                measured_path = paths.get(item["text"], {}).get("path")
-                if measured_path:
-                    item["path"] = measured_path
+        for item in flat:
+            row = measured[item["text"]]
+            item["graph"] = row["graph"]
+            if row["rag"] == "missing":
+                item["rag"] = "missing"
+            else:
+                item.pop("rag", None)
+            measured_path = paths.get(item["text"], {}).get("path")
+            if measured_path:
+                item["path"] = measured_path
         DATA.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

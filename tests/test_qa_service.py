@@ -166,6 +166,37 @@ def test_cache_does_not_store_errors():
     assert len(cache) == 0
 
 
+def test_degraded_answer_is_not_cached():
+    """降级答案不进缓存，哪怕它是 status=OK 的完整回答。
+
+    单路检索挂掉时答案照样能生成（status 仍是 OK），但这一轮是降级的：
+    缓存十分钟会把「关键词检索不可用」的说明固化下来，检索恢复了也看不出来。
+    """
+    from contexts.medical_qa.application.rag_service import RagAnswerService
+    from tests.fake_ports import FakeCache
+    from tests.test_rag_service import ReportedRetriever, make_hit
+
+    cache = FakeCache()
+    rag = RagAnswerService(
+        ReportedRetriever([make_hit()], failed=("sparse",)), FakeLLM("高血压需限盐[1]。")
+    )
+    service = QAService(
+        linker=make_linker(),
+        classifier=IntentClassifier(),
+        graph=FakeGraph(),
+        rag=rag,
+        cache=cache,
+    )
+    first = service.answer("高血压平时要注意什么", mode="rag")
+    assert first.status is AnswerStatus.OK
+    assert first.degraded is True
+    assert cache.data == {}
+
+    # 第二次仍然真实执行：降级状态会随时间自愈，不该被缓存挡住
+    second = service.answer("高血压平时要注意什么", mode="rag")
+    assert second.cached is False
+
+
 def test_blocked_answer_is_cached_with_short_ttl():
     """被护栏拦下的答案也进缓存，但只留 60 秒。
 
