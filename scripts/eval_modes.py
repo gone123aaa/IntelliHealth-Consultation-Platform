@@ -8,11 +8,12 @@
 - `var/eval/report.md`   四模式 × 多指标的对比表，可直接贴进验收报告
 - `var/eval/detail.json` 逐题逐模式的原始结果摘要，用于排查
 
-指标（定义见 docs/07 第 11 节）：
+指标（定义见 `docs/09_RAG全流程.md` 与 `docs/10_双路与Agent全流程.md`）：
 - 证据命中率：期望证据类型与实测证据类型有交集的比例
 - 有效回答率：status 为 ok 或 degraded 的比例
 - 引用有效率：正文里的 [n] 都能落到实际文献证据上的比例
 - 降级率：degraded=true 的比例
+- 拦截数：被事实护栏拦下的题数（正文换成说明、原答案不展示）
 - 时延：服务端 elapsed_ms 的 P50 / P95
 - 关键事实命中率：题目 `key_facts` 在答案里出现的比例（字符串包含，宽松匹配）
 - 判分：LLM-as-judge，对照 `reference` 给 0–1 分；`--no-judge` 时跳过

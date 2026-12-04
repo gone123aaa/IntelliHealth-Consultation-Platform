@@ -1,0 +1,332 @@
+# 双路与 Agent 全流程
+
+> 状态：**已实施**。
+> 本文写 `hybrid`（双路召回）与 `agent`（工具调用）两条链路各自的完整流程。
+>
+> **`docs/07_四模式设计.md` 已于 2026-12-04 删除**：那份文档写的是设计意图，其中「`hybrid` 从未出现过」
+> 「NL2Cypher 线上不可达」「`hybrid` 不启用 NL2Cypher」「两段都空 → insufficient」等说法与代码不符，
+> 还有自相矛盾之处。实现以本文与 [docs/09_RAG全流程.md](09_RAG全流程.md) 为准。
+>
+> 文献检索本身（切块、阈值 0.55、BGE-M3、Milvus）见 09，本文不重复；这里只写**两条线怎么把
+> 图谱与文献拼成一个答案**。
+
+| 项 | 值 |
+| --- | --- |
+| 文档编号 | 10 |
+| 涉及后端 | `application/executor/{hybrid,agent,graph}_executor.py`、`application/{agent,tools,graph_recall}.py`、`domain/strategy/{plan,fusion}.py` |
+| 涉及前端 | 控制台的「双路」「Agent」两个标签页、证据按 `stage` 分段、`agent_trace` 折叠块 |
+| 共用件 | `GraphRecall` 一份实例被 graph / hybrid / agent 三处共用（`container.py:137`） |
+
+---
+
+## 0. 先看结论
+
+| | 双路 `hybrid` | Agent `agent` |
+| --- | --- | --- |
+| 入口 | `HybridExecutor.run()`（`hybrid_executor.py:112`） | `AgentExecutor.run()`（`agent_executor.py:155`）→ 兜底 `MultiHopAgent.answer()` |
+| 图谱 | `GraphExecutor.collect()`，**不摘要**，走同一个 `GraphRecall` | 交给模型当工具用：`graph_template` / `nl2cypher` |
+| 文献 | 检索一次，query = 原问题 + 事实里的实体词 | 交给模型当工具用：`doc_search` |
+| 生成 | **一次**模型调用，事实与文献分区喂进去 | **多轮**工具调用循环，最多 4 轮 / 6 次工具 / 20 秒 |
+| 证据 | 图谱在前、文献在后，两段各带 `stage` | 按工具调用顺序累加去重，最多 6 条 |
+| 失败语义 | 图谱挂 → 只用文献；都挂 → `error` | 模型不可用/超时 → 退固定 DAG；都空 → `insufficient` |
+| 实测 P50（2026-12-02） | 5116 ms | 3454 ms（平均 2.6 次工具调用） |
+
+**两条线共用同一批实例**：`GraphRecall`、`HybridRetriever`、`LazyEntityLinker`、`IntentClassifier`、`DeepSeekLLM`。
+`graph` 与 `hybrid` 甚至是两个 `GraphExecutor` 实例，差别只有「带不带 llm」和「是否允许 NL2Cypher」
+（`container.py:147-157`）。所以改召回逻辑一处改动三条线一起生效，这是有意的。
+
+---
+
+## 1. 双路召回：图谱事实 + 文献
+
+### 1.1 一条链路
+
+```
+question：用户问句（mode=hybrid）
+   │ qa_service.answer() → RagExecutor/HybridExecutor.run()
+   ▼
+GraphExecutor.collect()：复用图谱召回，但不做摘要
+   │ 产出 GraphSegment(text=事实文本, evidence=图谱证据, timings={link,graph,verify})
+   ▼
+facts = segment.text（仅当 status=OK，否则空串）
+   │ 图谱挂了 → notes「知识图谱不可用，已仅使用文献回答」
+   │ 没命中实体 → notes「未从图谱命中相关实体，已仅使用文献回答」
+   ▼
+entity_terms(facts, 证据标题)：从事实里抽实体词
+   │ 正则取「：」后的顿号列表，去重、>12 字丢弃、最多 12 个
+   ▼
+build_followup_query(原问题, terms)：原问题 + 不在原问题里的词
+   │ 形如「高血压有哪些并发症 心力衰竭 心绞痛」
+   ▼
+HybridRetriever.retrieve(query)：阈值 0.55、取 6 块（与 rag 完全同一套检索）
+   │ 向量路挂了退回 BM25，并在 notes 里说明
+   ▼
+两段都空？ ──是──→ 「图谱与文献都没有找到…」status=insufficient
+   │否                （两路检索都挂且图谱段失败时，才是 error）
+   ▼
+_compose()：一次模型调用，把事实和文献分区喂进去
+   │ 提示词四段：【对话上文】→【图谱事实】→【文献摘录】→【问题】
+   │ 文献行形如「[1] 正文…」，编号从 1 连续
+   ▼
+sanitize_citations()：删掉越界的 [n]（只对文献编号）
+   ▼
+FactGuardrail.check()：核查「有依据吗」
+   │ 被拦 → 有图谱事实就只回事实（degraded），没有就整段不予展示（insufficient）
+   ▼
+Answer：证据 = 图谱证据 + 文献证据，route=hybrid 或 rag
+```
+
+一句话：**双路不是两次检索，而是「先查图谱拿事实，再用事实里的词去补文献，最后让模型一次性综合」**。
+图谱段只负责取事实，不摘要（`graph_executor.py:170`），省一次模型调用。
+
+### 1.2 检索 query 为什么要扩展
+
+原问题问「高血压有什么并发症」，文献里讲并发症的那块可能通篇没出现「并发症」三个字，而是写「心力衰竭」
+「左心室肥厚」。所以先让图谱把实体列出来，再把这些词追加到检索 query 上。
+
+- 只追加**原问题里没有**的词，原问题永远是 query 的前半段（`fusion.py:92-95`）；
+- 词来自两处：证据标题（主体实体名）+ 事实文本里「：」后面按「、」拆的列表（`fusion.py:68-75`）；
+- 每个词去标点、长度 >12 丢弃、去重、上限 `MAX_TERMS=12`（`fusion.py:35`、`:62-66`）；
+- 事实为空时就退回原问题检索——所以「图谱没命中」不会把文献那条路也废掉。
+
+### 1.3 生成的提示词
+
+`FUSION_SYSTEM`（`fusion.py:22-32`）七条要求，核心是：**事实优先，文献只补细节，文献不得推翻事实，引用只标文献编号**。
+
+user 部分是四段拼接（`fusion.py:118-119`）：
+
+```
+【对话上文】只在多轮时出现，最近 3 轮，格式「用户：…/助手：…」
+【图谱事实】facts 或「（无）」
+【文献摘录】[1] … [2] … 或「（无）」
+【问题】原问题
+```
+
+调用参数 `temperature=0.2`，模型不可用或调用失败 → `_extractive()`：事实 + 文献前 2 条（各 240 字）。
+
+### 1.4 引用与证据
+
+| 规则 | 位置 |
+| --- | --- |
+| 编号**只对应文献**，图谱事实不带编号 | `fusion.py:28` |
+| 文献行 `[{i}] {chunk.text[:240]}`，i 从 1 到命中数 | `hybrid_executor.py:250-253` |
+| 越界/`[0]`/跨度 >20 的标注从正文删除并计数 | `citation.py:84-116` |
+| 文献证据条数 = `min(max(3, 正文最大引用号), 命中数)` | `hybrid_executor.py:214` |
+| 证据顺序：图谱证据在前（仅 facts 非空时），文献追加在后 | `hybrid_executor.py:171`、`:215` |
+| 前端按 `kind` 把 evidence 分成 `stage=graph` / `stage=rag` 两栏 | `interfaces/api.py:490` |
+
+### 1.5 route 与 status 的真值表
+
+| 图谱段 | 文献 | route | status | 正文 |
+| --- | --- | --- | --- | --- |
+| OK 且 facts 非空 | 有 | `hybrid` | `ok` / `degraded` | 模型综合 |
+| OK 且 facts 非空 | 无（被阈值刷光） | `hybrid` | `degraded` | 只有事实 + note「未检索到相关文献，仅使用图谱事实」 |
+| 空/失败 | 有 | `rag` | `ok` / `degraded` | 文献综合（等于退化成单路） |
+| 两段都空 | — | `rag` | `insufficient` | 「图谱与文献都没有找到…」 |
+| 图谱段 failed **且** 文献两路都挂 | — | `rag` | `error` | 「知识图谱与资料检索暂时都不可用…」 |
+| 护栏拦截（有 facts） | 有 | `rag` | `degraded` | 只回图谱事实 |
+| 护栏拦截（无 facts） | 有 | `rag` | `insufficient` | 只回一句「已不予展示」 |
+
+⚠️ 注意两个反直觉点：
+
+- `route=hybrid` **只在「图谱段 OK 且有事实」时出现**，其余所有情况（包括被护栏拦）都写 `rag`。
+  所以「route 是 rag」不代表「双路没跑」。
+- 「图谱有、文献空」是 `degraded` 而不是 `ok`——因为 `degraded` 里含 `not used_llm`，这条分支模型压根没参与。
+
+### 1.6 失败时用户看到什么
+
+| 情况 | status | 用户看到 |
+| --- | --- | --- |
+| 图谱段失败 | 不变 | 答案只来自文献 + note「知识图谱不可用，已仅使用文献回答」 |
+| 图谱没命中实体 | 不变 | 同上，note 换成「未从图谱命中相关实体…」 |
+| 文献检索被阈值刷光 | `degraded` | 只有图谱事实 |
+| 向量路挂、BM25 正常 | 不变 | 文献来自关键词检索 + note 说明降级 |
+| 两段都空 | `insufficient` | 「图谱与文献都没有找到与该问题直接相关的内容。」 |
+| 两段全挂 | `error` | 「知识图谱与资料检索暂时都不可用，请稍后再试。」 |
+| 护栏拦截 | `degraded` / `insufficient` | 见 §1.5 |
+
+---
+
+## 2. Agent：让模型自己决定查什么
+
+### 2.1 两条路径
+
+`agent` 模式**不是一个实现，而是两条**，走哪条由「模型能不能用」和「这次调用的预算」决定：
+
+| 路径 | 入口 | 什么时候走 |
+| --- | --- | --- |
+| **A. 工具调用循环** | `AgentExecutor.run()`（`agent_executor.py:155`） | 默认；`llm` 存在且可用 |
+| **B. 固定 DAG 兜底** | `DagFallback.run()` → `MultiHopAgent.answer()`（`agent_executor.py:85`） | ①启动时模型不可用；②循环中模型调用抛错且剩余预算 > 1 秒 |
+| **C. 无回退错误** | `_fallback_answer()`（`agent_executor.py:343`） | 走了 B 但容器没配兜底（实际装配里不会发生） |
+
+路径 A 是「真 agent」——模型自己选工具、自己看结果、自己决定还要不要继续。
+路径 B 是「假 agent」——按意图规则跑固定跳序，结果是确定的。**两条路径的答案质量不同**，写在这里是为了
+不让人误以为「选 agent 就等于大模型自主规划」。
+
+### 2.2 路径 A：工具调用循环
+
+```
+question + 最近 3 轮上文
+   │ 组装成 OpenAI 兼容的 messages（历史最多 6 条）
+   ▼
+for step in range(4)：                 ← agent_max_steps，默认 4
+   │ 剩余预算 ≤1 秒？ → 记 note，跳出
+   ▼
+llm.complete_with_tools(SYSTEM, messages, 工具定义, timeout_s=剩余预算)
+   │ 工具定义来自 ToolBox.specs()（4 个）
+   ▼
+这一轮没要求调工具？
+   ├─ 是 → 采用模型正文，结束
+   └─ 否 → 逐个执行（超过 6 次的部分不执行，只回填一句「已达工具调用上限」）
+              │ 每次调用记 trace：工具名/参数/耗时/是否成功/失败原因
+              │ 证据按顺序累加，最后按 (kind,title) 去重截断到 6 条
+              ▼
+           把 assistant.tool_calls + tool 结果追加进 messages，进入下一轮
+   ▼
+正文为空？ → 有证据就给「根据检索到的信息：A、B。」；没证据给 insufficient
+   ▼
+Answer：route=agent，timings={"agent": 整轮毫秒}，trace 进 meta.agent_trace
+```
+
+### 2.3 模型能用哪四个工具
+
+| 工具名 | 一句话作用 | 底层 | 位置 |
+| --- | --- | --- | --- |
+| `graph_template` | 按预定义关系查一跳图谱（症状/病因/用药……） | `GraphRecall.template()` → `graph.execute(build_query())` | `tools.py:259` |
+| `nl2cypher` | 现生成只读 Cypher 再执行，**强制锚定校验** | `GraphRecall.natural(verify_anchor=True)` | `tools.py:294` |
+| `doc_search` | 文献向量检索，返回带页码摘录 | `HybridRetriever.search()`（阈值 0.55 同样生效） | `tools.py:325` |
+| `drug_producer` | 药品 → 生产厂家 | **直接** `graph.execute()`，不经 GraphRecall | `tools.py:357` |
+
+约束（都是刻意的）：
+
+- 工具名或参数不合法 → 返回文本错误，**不抛异常**，让模型自己改正重试；
+- `nl2cypher` 必须给出 `entity`，否则拒绝——锚定校验需要基准实体；
+- 生成式结果没锚定到该实体 → 结果丢弃，`trace` 里记 `note="unanchored"`，
+  对外 `meta.gate="result_not_anchored"`（2026-12-04 修：此前比对的是另一个字符串，这个字段永远是空的）。
+
+### 2.4 预算从哪来
+
+| 参数 | 默认 | 配置项 | 说明 |
+| --- | --- | --- | --- |
+| 最大轮数 | 4 | `agent_max_steps` | 可热改 |
+| 最大工具调用 | 6 | `agent_max_tool_calls` | **不可热改** |
+| 总超时 | 20 s | `agent_timeout_s` | 可热改；剩余预算透传给每次模型调用 |
+| 单次调用最短预留 | 1 s | 常量 `MIN_CALL_SECONDS` | 剩余不足 1 秒就不再发起调用 |
+
+⚠️ `SYSTEM` 提示词里写的是「最多调用 4 次工具」（`agent_executor.py:50`），实际上限是 6——**提示词与配置不一致**，
+列在 §5。
+
+### 2.5 路径 B：固定 DAG
+
+```
+START
+  ▼
+graph_facts：按意图规则跑跳序（plan_hops），必要时补「药品 → 厂商」一跳
+  │ 最多 4 跳（MAX_GRAPH_STEPS），按 (intent,entity) 去重
+  ▼
+retrieve：文献检索一次，取 6 条（没有检索器时跳过这个节点）
+  ▼
+compose：一次模型调用把事实与文献拼成正文
+  │ 模型不可用/失败 → 片段拼接，status=degraded
+  ▼
+END
+```
+
+节点与边：`agent.py:138-149`。这条路的 `Answer.timings` **只有一个 `agent` 键**（`agent_executor.py:240`），
+没有 `graph`/`retrieve` 分段——工具级耗时只在 `trace` 里。
+
+### 2.6 失败语义
+
+| 情况 | 结果 |
+| --- | --- |
+| 启动时模型不可用 | 转路径 B，note「模型不可用，已回退到固定多跳编排」 |
+| 剩余预算 ≤1 s | 停止调用，note「已达时间上限，基于已获取的信息作答」，用已有信息答 |
+| 模型调用抛错且预算耗尽 | note「模型调用超时，基于已获取的信息作答」 |
+| 模型调用抛错但预算还有 | 转路径 B，note「工具调用不可用，已回退到固定多跳编排」 |
+| 跑满 4 轮 | note「已达步数上限，基于已获取的信息作答」 |
+| 超过 6 次工具调用 | 不执行，回填一句提示，note `budget_exhausted` |
+| 正文为空但有证据 | 用「根据检索到的信息：…」代替，note 说明 |
+| 正文为空且无证据 | `insufficient`「未能从图谱或文献中获取有效信息，请换一种问法。」 |
+| 有工具调用失败 | note「有 N 次工具调用失败」，但仍返回已有内容 |
+| 图谱和文献都空（路径 B） | `insufficient`「现有资料中没有找到…」（2026-12-04 修：此前报 `ok`） |
+| 护栏拦截（路径 B） | 有事实 → 只回事实；无事实 → `insufficient` 一句说明 |
+
+---
+
+## 3. 两条线共用什么
+
+| 实例 | 创建 | 谁在用 |
+| --- | --- | --- |
+| `GraphRecall` | `container.py:137` | graph 执行器、hybrid 图谱段、agent 的 `graph_template`/`nl2cypher` |
+| `HybridRetriever` | `container.py:111` | rag、hybrid 文献段、agent 的 `doc_search`、`MultiHopAgent` |
+| `LazyEntityLinker` / `IntentClassifier` | `container.py:101`、`:122` | recall、agent 兜底、`QAService` |
+| `DeepSeekLLM` | `container.py:105` | 全部（hybrid 的图谱段显式传 `llm=None`，不摘要） |
+
+所以：改 `gate_mode`、改阈值、改别名表，**四条线一起变**；热改入口在 `container.py:209-212`。
+
+---
+
+## 4. 耗时
+
+数据来自 `var/eval/report.md`（**2026-12-02，20 题、四种模式**；之后护栏改成「没过就拦」、
+agent 的「没找到」状态修正，数字需要重跑后刷新）：
+
+| 模式 | P50 | P95 | 有效回答率 | 降级率 | 平均工具调用 |
+| --- | --- | --- | --- | --- | --- |
+| `hybrid` | 5116 ms | 14949 ms | 100% | 0% | — |
+| `agent` | 3454 ms | 20184 ms | 100% | 0% | 2.6 |
+
+两点解读：
+
+- **agent 的 P50 比 hybrid 低，P95 却更高**：工具循环通常 2–3 轮就答完，但偶尔会跑满 20 秒预算。
+  这是「让模型自己决定查几次」的固有代价。
+- **hybrid 的 P95 接近 15 秒**：图谱段 + 文献检索 + 一次综合 + 一次护栏，四次外部调用里两次是模型。
+  `guard` 是 `compose` 的大头（见 09 §3.9）。
+
+---
+
+## 5. 已知粗糙处
+
+按发现顺序，都是**现在的真实行为**，不是 bug 清单的残余：
+
+1. `drug_producer` 绕过 `GraphRecall`，直接 `graph.execute()`（`tools.py:357`）。
+   于是它不经 schema 白名单与 `explain`，与另外两个图谱工具不是同一条路。
+2. `MAX_DOCS = 4` 定义在 `agent.py:61` 但**全文件没被引用**；DAG 的文献条数实际由 `settings.final_topk`（6）决定。
+3. 提示词写「最多调用 4 次工具」，配置默认 6（`agent_executor.py:50` vs `config.py:112`）。
+4. 预算耗尽时那几次工具调用**不进 trace**，但 `call_id` 是用 `len(trace)` 拼的，跨轮可能重号（`agent_executor.py:285-290`）。
+5. 同一句兜底说明有两种措辞：「本次**未能**完成回答依据核对」与「本次**未**完成回答依据核对」，
+   分别来自执行器与护栏（`hybrid_executor.py:278` vs `fact_guardrail.py:71`）。
+6. 文献摘录三套截断：hybrid 240 字、hybrid 降级留前 2 条、DAG 降级留前 3 条再截 120 字、`doc_search` 180 字。
+7. `GraphExecutor` 的 `limit`/`max_hops`/`max_retry`/`gate_mode` 在传入现成 `recall` 时**全部不生效**
+   （只用于自建召回的分支，`graph_executor.py:105-119`），而容器两处都传了现成实例。
+8. 工具 schema 的默认值描述与实际不符：`graph_template.limit` 写「默认 20」，实际 30（`settings.graph_topk`）；
+   `doc_search.top_k` 写「默认 4」，DAG 那条路却用 6。
+9. `timings` 键集不稳定：hybrid 的 `retrieve` 无条件写入（含 0），`compose` 只在 >0 时写入；
+   早失败时可能只剩 `retrieve` 一个键。
+10. `hybrid_executor.py:53` 的 `INSUFFICIENT_TEXT` 与 `graph_recall.py:73` 的同名常量**文案不同**，hybrid 没有复用后者。
+11. `graph_recall.py:592-601` 的 `page_saved` 里有一段参数恢复代码被写了两次，后一次直接覆盖前一次。
+
+---
+
+## 6. 怎么跑 / 怎么测
+
+```powershell
+# 单句排查（自动登录，打印四段耗时）
+python scripts\ask.py "高血压吃什么药，哪个厂家生产" --mode hybrid
+python scripts\ask.py "头痛可能是哪些疾病" --mode agent --show-evidence
+
+# 整套评测（要先停服：Milvus Lite 单进程锁）
+python scripts\eval_modes.py --modes hybrid agent
+```
+
+测试对应关系：
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `tests/test_hybrid_executor.py` | 两段证据、route 真值表、检索 query 扩展、护栏拦截后只回事实 |
+| `tests/test_agent_executor.py` | 工具循环、预算、trace、`gate`、回退条件 |
+| `tests/test_agent.py` | DAG 跳序、证据合并、两段全空 → `insufficient` |
+| `tests/test_tools.py` | 四个工具的入参、错误处理、未锚定结果 |
+| `tests/test_graph_executor.py` | 图谱段（hybrid 的输入）的召回与摘要 |
+
+全文的关键数字与行为都带 `文件:行号`；行号对不上时以代码为准。
