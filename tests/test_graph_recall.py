@@ -51,6 +51,13 @@ class StubClassifier:
         return self._classification
 
 
+class EmptyLinker:
+    """模拟口语化问题：词表里有「头晕」，但「头有点晕」里没有连续的两个字，链不上。"""
+
+    def link(self, text: str) -> list[Entity]:
+        return []
+
+
 class ScriptedGraph:
     def __init__(self, results=()) -> None:
         self.results = list(results)
@@ -280,3 +287,58 @@ def test_comparison_without_property_says_so():
     text = recall._phrased_text("OPEN_QUESTION", "糖尿病", ["糖尿病", "高血压"], cypher)
     # 结果就是实体本身：说明图谱没有可比较的属性，别包装成「查到了」
     assert "没有可用于比较" in text
+
+
+# --- 口语化问题的自锚定（2026-12-05）---
+
+
+def _colloquial_recall(probe_hit: int, query: GraphQuery | None = None):
+    """0 实体 + 生成语句里写了实体名的召回实例。"""
+    rows = GraphResult(rows=tuple({"name": f"病{i}"} for i in range(3)), columns=HEAD)
+    probe = GraphResult(rows=({"hit": probe_hit},), columns=("hit",))
+    default_query = GraphQuery(
+        cypher=(
+            "MATCH (d:Disease)-[:has_symptom]->(s:Symptom {name: $name}) "
+            "RETURN d.name AS name LIMIT 30"
+        ),
+        params={"name": "头晕"},
+    )
+    recall = GraphRecall(
+        ScriptedGraph([rows, probe]),
+        linker=EmptyLinker(),
+        classifier=StubClassifier(Intent.OPEN_QUESTION),
+        planner=StubPlanner(query or default_query),
+        gate_mode=1,
+    )
+    return recall
+
+
+def test_colloquial_question_self_anchors_on_param_entity():
+    """「头有点晕」链不上实体，但生成语句里写了「头晕」：用它自锚定，不标「仅供参考」。"""
+    result = _colloquial_recall(1).recall(ctx("头有点晕，算什么病"))
+    assert result.status is AnswerStatus.OK
+    assert not any("仅供参考" in note for note in result.notes)
+    assert result.gate != "unanchored"
+    # 自锚定成功时，证据与句式拿到实体名，而不是「知识图谱」
+    assert result.evidence and result.evidence[0].title == "头晕"
+
+
+def test_colloquial_question_stays_unanchored_when_probe_misses():
+    """参数里的名字在图谱里连不回结果：仍然标未锚定，不能靠猜放行。"""
+    result = _colloquial_recall(0).recall(ctx("头有点晕，算什么病"))
+    assert any("仅供参考" in note for note in result.notes)
+    assert result.gate == "unanchored"
+
+
+def test_self_anchor_reads_literal_entity_names():
+    """没有链接到实体时，规划器常把名字写进语句字面量而不是参数。"""
+    literal = GraphQuery(
+        cypher=(
+            "MATCH (d:Disease)-[:has_symptom]->(s:Symptom {name:'头晕'}) "
+            "RETURN d.name AS name LIMIT 30"
+        ),
+        params={},
+    )
+    result = _colloquial_recall(1, literal).recall(ctx("头有点晕，算什么病"))
+    assert result.status is AnswerStatus.OK
+    assert not any("仅供参考" in note for note in result.notes)

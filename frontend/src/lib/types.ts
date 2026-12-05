@@ -191,18 +191,6 @@ export interface QaRecordSummary {
   auto: number
 }
 
-/** 上次构建的语料快照（概览页用）。 */
-export interface CorpusResponse {
-  files: number
-  pages: number
-  chunks: number
-  elapsed_s: number
-  built_at: string | null
-  collection: string
-  /** manifest 是否可读；false 时上面的数字都不可信。 */
-  available: boolean
-}
-
 /** 上传目录里的一个 PDF。 */
 export interface DocumentItem {
   name: string

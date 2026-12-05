@@ -1,17 +1,16 @@
-/** 概览：运行状态 + 语料快照。 */
+/** 概览：运行状态（浅检 / 深检）。 */
 
 import { useCallback, useEffect, useState } from 'react'
-import { ApiError, adminCorpus, adminHealth, adminHealthDeep } from '../../lib/api'
-import type { CorpusResponse, HealthResponse } from '../../lib/types'
+import { ApiError, adminHealth, adminHealthDeep } from '../../lib/api'
+import type { HealthResponse } from '../../lib/types'
 import styles from '../Admin.module.css'
-import { COMPONENT_LABELS, COMPONENT_ORDER, clock, duration } from './shared'
+import { COMPONENT_LABELS, COMPONENT_ORDER } from './shared'
 
 export default function Overview() {
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthDeep, setHealthDeep] = useState(false)
   const [healthAt, setHealthAt] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
-  const [corpus, setCorpus] = useState<CorpusResponse | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   const loadHealth = useCallback(async (deep = false) => {
@@ -29,18 +28,9 @@ export default function Overview() {
     }
   }, [])
 
-  const loadCorpus = useCallback(async () => {
-    try {
-      setCorpus(await adminCorpus())
-    } catch (error) {
-      setNotice(error instanceof ApiError ? error.message : '语料快照读取失败')
-    }
-  }, [])
-
   useEffect(() => {
     void loadHealth()
-    void loadCorpus()
-  }, [loadCorpus, loadHealth])
+  }, [loadHealth])
 
   const components = health
     ? Object.entries(health.components).sort(
@@ -115,44 +105,6 @@ export default function Overview() {
         ) : (
           <p className={styles.muted}>读取中…</p>
         )}
-      </section>
-
-      <section className={styles.card}>
-        <div className={styles.cardHead}>
-          <h2>语料快照</h2>
-          <span className={styles.muted}>上次入库的结果，只读</span>
-        </div>
-
-        {corpus?.available ? (
-          <dl className={styles.facts}>
-            <div>
-              <dt>上次构建</dt>
-              <dd>{corpus.built_at ? clock(corpus.built_at) : '—'}</dd>
-            </div>
-            <div>
-              <dt>规模</dt>
-              <dd className="tnum">
-                {corpus.files} 个文件 / {corpus.pages} 页 / {corpus.chunks} 块
-              </dd>
-            </div>
-            <div>
-              <dt>耗时</dt>
-              <dd className="tnum">{duration(corpus.elapsed_s)}</dd>
-            </div>
-            <div>
-              <dt>集合</dt>
-              <dd>{corpus.collection || '—'}</dd>
-            </div>
-          </dl>
-        ) : (
-          <p className={styles.muted}>还没有构建记录（manifest 不可读）。</p>
-        )}
-
-        <p className={styles.muted}>
-          重建已从管理端下线：换语料或索引损坏时，由运维停服务后跑
-          {' '}<code className={styles.code}>python -m contexts.medical_qa.cli ingest</code>{' '}
-          再重启。
-        </p>
       </section>
     </>
   )

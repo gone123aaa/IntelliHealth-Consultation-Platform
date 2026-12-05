@@ -462,6 +462,15 @@
   font-size: var(--fs-12);
 }
 
+/* 空列表：说清是哪两个条件叠出来的，并给一键清空 */
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-5) 0;
+}
+
 /* 页脚的本页分布：紧跟列表，不再贴着筛选栏 */
 .pageSummary {
   margin-top: var(--sp-3);

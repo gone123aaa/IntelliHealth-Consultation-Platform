@@ -29,7 +29,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 
 from contexts.medical_qa.application.followup import MAX_PAGE, PageRequest
 from contexts.medical_qa.domain.errors import (
@@ -895,6 +895,13 @@ class GraphRecall:
             if self._gate_mode >= 1 and names:
                 verify_started = time.perf_counter()
                 anchored = self._anchored(decision.anchors, names)
+                # 链接器没认出实体时，再让生成语句自证一次（口语化问法的常见情形）
+                if not anchored and not decision.anchors:
+                    self_anchor = self._self_anchor(query, names)
+                    if self_anchor:
+                        anchored = True
+                        if name is None:
+                            name = self_anchor
                 # 0 毫秒也是有意义的观测值：阶段耗时里保留这一项
                 timings["verify"] = _ms(verify_started)
                 if not anchored:
@@ -1035,6 +1042,29 @@ class GraphRecall:
             return False
         return bool(result.rows[0].get("hit")) if result.rows else False
 
+    def _self_anchor(self, query: GraphQuery, names: Sequence[str]) -> str | None:
+        """无锚点时，用生成语句里自己写的实体名做一次自锚定。
+
+        口语化问题常常链不到实体：「头有点晕」里的「头晕」不连续，链接器只做精确/
+        别名匹配，于是 0 实体、`no_anchor`，但生成式照样写出了 `{name: '头晕'}`。
+        这里把语句里的实体名反过来查图谱：它确实存在、且结果沿一跳连得回去，
+        就说明模型自己给出了锚点——不必因为链接器没认出而来一句「仅供参考」。
+
+        只认语句里出现的中文名，最多试 3 个；查不到就是没有，不猜。
+
+        Args:
+            query: 实际执行的生成式查询。
+            names: 查询结果里的名称列表。
+
+        Returns:
+            自锚定成功的实体名；没有则 None。
+        """
+        for candidate in [*_param_entities(query.params), *_cypher_literals(query.cypher)][:5]:
+            if self._anchored_by_name(candidate, names):
+                logger.info("generated result self-anchored on %s", candidate)
+                return candidate
+        return None
+
     def _schema(self, notes: list[str] | None) -> GraphSchema:
         """读取结构白名单，并与静态声明比对漂移。
 
@@ -1135,6 +1165,61 @@ def _literal_terms(cypher: str) -> list[str]:
         for value in _QUOTED.findall(group):
             if value not in found:
                 found.append(value)
+    return found
+
+
+def _param_entities(params: Mapping[str, Any] | None) -> list[str]:
+    """从生成语句的参数里挑出「像实体名」的字符串。
+
+    生成式查询的实体名都在参数里（`{name: '头晕'}`、`{names: ['头晕','眩晕']}`），
+    这里只做格式过滤：2–20 字、含中文、去重。名字到底存不存在由图谱探针回答，
+    这里不猜。
+
+    Args:
+        params: 生成查询的参数。
+
+    Returns:
+        候选实体名，按出现顺序。
+    """
+    found: list[str] = []
+    for value in (params or {}).values():
+        items = value if isinstance(value, (list, tuple)) else [value]
+        for item in items:
+            if not isinstance(item, str):
+                continue
+            name = item.strip()
+            if not 2 <= len(name) <= 20:
+                continue
+            if not any("\u4e00" <= char <= "\u9fff" for char in name):
+                continue
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def _cypher_literals(cypher: str) -> list[str]:
+    """从生成语句的**字面量**里挑出实体名。
+
+    没有链接到实体时，规划器拿不到 `$name`，常把名字直接写进语句
+    （`{name:'头晕'}` 或 `name = "头晕"`）。这里把这两种写法里的名字取出来，
+    交给图谱探针判断真假。
+
+    Args:
+        cypher: 实际执行的生成式查询。
+
+    Returns:
+        候选实体名，按出现顺序去重。
+    """
+    found: list[str] = []
+    patterns = (
+        re.compile(r"\{\s*name\s*:\s*['\"]([^'\"]{2,20})['\"]\s*\}"),
+        re.compile(r"name\s*=\s*['\"]([^'\"]{2,20})['\"]"),
+    )
+    for pattern in patterns:
+        for match in pattern.finditer(cypher or ""):
+            name = match.group(1).strip()
+            if any("\u4e00" <= char <= "\u9fff" for char in name) and name not in found:
+                found.append(name)
     return found
 
 

@@ -56,6 +56,14 @@ export default function Records() {
   }, [load])
 
   const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const statusLabel = STATUS_FILTERS.find((item) => item.value === status)?.label ?? '全部'
+  const modeLabel = MODE_FILTERS.find((item) => item.value === mode)?.label ?? '全部'
+
+  function clearFilters() {
+    setStatus('')
+    setMode('')
+    void load('', '', 1)
+  }
 
   function gotoPage(next: number) {
     const target = Math.min(Math.max(1, next), lastPage)
@@ -152,7 +160,16 @@ export default function Records() {
         </div>
 
         {records.length === 0 ? (
-          <p className={styles.muted}>暂无符合条件的记录。</p>
+          <div className={styles.emptyState}>
+            <p className={styles.muted}>
+              当前筛选：状态「{statusLabel}」· 模式「{modeLabel}」，没有符合条件的记录。
+            </p>
+            {(status !== '' || mode !== '') && (
+              <button type="button" className={styles.ghost} onClick={clearFilters}>
+                清空筛选
+              </button>
+            )}
+          </div>
         ) : (
           <ol className={styles.records}>
             {records.map((item) => (

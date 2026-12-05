@@ -15,7 +15,6 @@ import type {
   ConversationDetail,
   ConversationItem,
   ConversationListResponse,
-  CorpusResponse,
   DocumentListResponse,
   DocumentUploadResponse,
   ErrorListResponse,
@@ -231,11 +230,6 @@ export function adminErrors(limit = 50, level?: string): Promise<ErrorListRespon
   const query = new URLSearchParams({ limit: String(limit) })
   if (level) query.set('level', level)
   return request<ErrorListResponse>(`/v1/admin/errors?${query.toString()}`)
-}
-
-/** 上次构建的语料快照；manifest 不可读时 `available=false`。 */
-export function adminCorpus(): Promise<CorpusResponse> {
-  return request<CorpusResponse>('/v1/admin/corpus')
 }
 
 /** 上传目录里的 PDF 列表。 */

@@ -87,17 +87,6 @@ def test_documents_require_admin(tmp_path):
     assert make_client(settings=settings, as_role=None).get("/v1/admin/documents").status_code == 401
 
 
-# --- 语料快照 ---
-
-
-def test_corpus_snapshot_shape():
-    body = make_client(as_role="admin").get("/v1/admin/corpus")
-    assert body.status_code == 200
-    payload = body.json()
-    assert {"files", "pages", "chunks", "elapsed_s", "built_at", "collection", "available"} <= set(payload)
-    assert isinstance(payload["available"], bool)
-
-
 # --- 异常级别与门槛计数 ---
 
 

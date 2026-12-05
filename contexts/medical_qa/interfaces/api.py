@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import threading
 import time
@@ -29,7 +28,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from contexts.medical_qa.application.reindex import last_build
 from contexts.medical_qa.domain.model import AnswerStatus, EvidenceKind
 from contexts.medical_qa.infrastructure.app_store import EDITABLE_SETTINGS, AppStore, coerce_setting
 from contexts.medical_qa.infrastructure.health import HealthReport
@@ -50,7 +48,6 @@ from contexts.medical_qa.interfaces.schema import (
     ConversationListResponse,
     ConversationMessage,
     ConversationRename,
-    CorpusResponse,
     DocumentItem,
     DocumentListResponse,
     DocumentUploadResponse,
@@ -830,33 +827,6 @@ def create_app(container: Container | None = None) -> FastAPI:
             `{"deleted": 删除行数}`。
         """
         return {"deleted": store.clear_qa()}
-
-    @app.get("/v1/admin/corpus", response_model=CorpusResponse, tags=["admin"])
-    def admin_corpus(_: Session = Depends(admin_user)) -> CorpusResponse:
-        """返回上次构建的语料快照（概览页用）。
-
-        Returns:
-            文件数 / 页数 / 块数 / 构建时间；manifest 不可读时 `available=False`。
-        """
-        snapshot = last_build(settings)
-        if not snapshot:
-            return CorpusResponse(available=False)
-        manifest = {}
-        try:
-            manifest_path = settings.resolve("var/ingest_manifest.json")
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except Exception:
-            manifest = {}
-        report = manifest.get("report") or {}
-        return CorpusResponse(
-            files=int(snapshot.get("files") or 0),
-            pages=int(report.get("pages") or 0),
-            chunks=int(snapshot.get("chunks") or 0),
-            elapsed_s=float(snapshot.get("elapsed_s") or 0.0),
-            built_at=str(snapshot.get("created_at") or "") or None,
-            collection=str(snapshot.get("collection") or ""),
-            available=True,
-        )
 
     # --- 文献上传（管理员）---
     # 只落盘、不入库：语料目录与上传目录是分开的，运维把文件拷进语料目录后再跑入库脚本。

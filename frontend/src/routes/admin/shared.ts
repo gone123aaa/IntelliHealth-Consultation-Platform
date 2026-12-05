@@ -18,7 +18,7 @@ export const CONFIG_HINTS: Record<string, string> = {
   hybrid_doc_top_k: '双路模式文献段召回条数',
   retrieval_min_score: '文献相似度阈值（低于它的片段丢弃）',
   graph_topk: '图谱查询返回行数上限',
-  graph_recall_gate: '图谱资格门槛：0 关 / 1 影子（只记录）/ 2 开（拦截）',
+  graph_recall_gate: '图谱资格门槛：0 关 / 1 影子（只记录）/ 2 开（兜底提示）',
   final_topk: '文献检索最终返回条数',
   auto_strategy: 'auto 路由表版本',
   llm_model: '生成所用模型',

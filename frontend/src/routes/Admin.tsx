@@ -17,7 +17,7 @@ import Records from './admin/Records'
 import Settings from './admin/Settings'
 
 const TABS = [
-  { id: 'overview', label: '概览', hint: '运行状态与语料快照' },
+  { id: 'overview', label: '概览', hint: '运行状态：浅检与深度检测' },
   { id: 'documents', label: '文献', hint: '上传暂存区：只收文件，不入库' },
   { id: 'settings', label: '配置', hint: '白名单内的参数可在线修改' },
   { id: 'records', label: '问答记录', hint: '找「答不了」的问题，按状态与模式筛' },

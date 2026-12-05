@@ -505,28 +505,6 @@ class QaRecordPatch(BaseModel):
     handled: bool
 
 
-class CorpusResponse(BaseModel):
-    """语料快照（管理端概览页用）。
-
-    Attributes:
-        files: 上次构建扫描到的文件数。
-        pages: 页数。
-        chunks: 块数。
-        elapsed_s: 上次构建耗时（秒）。
-        built_at: 上次构建时间（manifest 里的 created_at）。
-        collection: 向量集合名。
-        available: manifest 是否可读；为 False 时其余字段均为 0。
-    """
-
-    files: int = 0
-    pages: int = 0
-    chunks: int = 0
-    elapsed_s: float = 0.0
-    built_at: str | None = None
-    collection: str = ""
-    available: bool = False
-
-
 class DocumentItem(BaseModel):
     """一篇已上传的文献文件。
 
