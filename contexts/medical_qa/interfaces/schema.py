@@ -451,14 +451,18 @@ class QaRecordItem(BaseModel):
 
 
 class QaRecordSummary(BaseModel):
-    """本页记录的图谱路径分布（管理端筛选栏上的计数）。
+    """本页记录的分布（管理端列表页脚上的计数）。
 
     Attributes:
         total: 本页记录数。
         template: 走了模板的条数。
         nl2cypher: 走了生成式查询的条数。
         none: 图谱未命中的条数（含被门槛拦下）。
-        gate_blocked: 被资格门槛拦下的条数（gate 非空）。
+        gate_blocked: 被资格门槛**真正拦下**的条数（不含影子期只记录的 `shadow:`）。
+        rag: 本页文献模式的条数。
+        graph: 本页图谱模式的条数。
+        hybrid: 本页双路模式的条数。
+        agent: 本页工具模式的条数。
     """
 
     total: int = 0
@@ -466,6 +470,11 @@ class QaRecordSummary(BaseModel):
     nl2cypher: int = 0
     none: int = 0
     gate_blocked: int = 0
+    rag: int = 0
+    graph: int = 0
+    hybrid: int = 0
+    agent: int = 0
+    auto: int = 0
 
 
 class QaRecordListResponse(BaseModel):
@@ -494,3 +503,67 @@ class QaRecordPatch(BaseModel):
     """
 
     handled: bool
+
+
+class CorpusResponse(BaseModel):
+    """语料快照（管理端概览页用）。
+
+    Attributes:
+        files: 上次构建扫描到的文件数。
+        pages: 页数。
+        chunks: 块数。
+        elapsed_s: 上次构建耗时（秒）。
+        built_at: 上次构建时间（manifest 里的 created_at）。
+        collection: 向量集合名。
+        available: manifest 是否可读；为 False 时其余字段均为 0。
+    """
+
+    files: int = 0
+    pages: int = 0
+    chunks: int = 0
+    elapsed_s: float = 0.0
+    built_at: str | None = None
+    collection: str = ""
+    available: bool = False
+
+
+class DocumentItem(BaseModel):
+    """一篇已上传的文献文件。
+
+    Attributes:
+        name: 文件名（目录内的 basename）。
+        size: 字节数。
+        modified_at: 最后修改时间（UTC，ISO8601）。
+        sha256: 内容哈希，用于去重与核对。
+    """
+
+    name: str
+    size: int = 0
+    modified_at: str = ""
+    sha256: str = ""
+
+
+class DocumentListResponse(BaseModel):
+    """上传目录的文件列表。
+
+    Attributes:
+        items: 文件列表，按修改时间倒序。
+        directory: 上传目录（相对项目根）。
+    """
+
+    items: list[DocumentItem] = Field(default_factory=list)
+    directory: str = ""
+
+
+class DocumentUploadResponse(BaseModel):
+    """一次上传的结果。
+
+    Attributes:
+        duplicate: 内容已存在时为 True，此时不会重复落盘。
+        name: 实际落盘的文件名（重复时为已存在的那个文件）。
+        items: 上传后的完整列表。
+    """
+
+    duplicate: bool = False
+    name: str = ""
+    items: list[DocumentItem] = Field(default_factory=list)

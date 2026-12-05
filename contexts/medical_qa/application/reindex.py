@@ -73,6 +73,18 @@ def _read_last_build(settings: Settings) -> dict[str, Any] | None:
         return None
 
 
+def last_build(settings: Settings) -> dict[str, Any] | None:
+    """返回上一次成功构建的产物信息（管理端概览用）。
+
+    Args:
+        settings: 运行配置。
+
+    Returns:
+        含 created_at / files / chunks / elapsed_s / collection 的字典；manifest 不可用时 None。
+    """
+    return _read_last_build(settings)
+
+
 @dataclass
 class ReindexState:
     """重建任务的当前状态。
@@ -348,7 +360,7 @@ class ReindexService:
                 level="error",
                 code=code,
                 message=message,
-                path="/v1/admin/reindex",
+                path="reindex",
                 detail=detail,
             )
         except Exception:

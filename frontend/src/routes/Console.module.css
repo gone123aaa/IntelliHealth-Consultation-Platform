@@ -108,7 +108,7 @@
   color: var(--ink);
 }
 
-/* 会话是一整行：点标题切换，右侧两个小按钮做重命名与删除 */
+/* 会话是一整行：点标题切换，右侧 ⋯ 收着重命名与删除（键盘与触屏都能点） */
 .convRow {
   position: relative;
   border-radius: var(--radius-console);
@@ -123,7 +123,7 @@
   flex-direction: column;
   gap: 2px;
   width: 100%;
-  padding: var(--sp-2);
+  padding: var(--sp-2) 30px var(--sp-2) var(--sp-2);
   text-align: left;
   border-radius: inherit;
 }
@@ -158,10 +158,108 @@
   text-overflow: ellipsis;
 }
 
-.convMode {
+/* 模式不再用彩色徽标：一条灰字，读得出来、不抢视线 */
+.convMetaMode {
   flex: none;
   color: var(--mist);
   letter-spacing: 0.04em;
+}
+
+/* 行尾的 ⋯：常显，不靠 hover */
+.convMore {
+  position: absolute;
+  top: 6px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-console);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: var(--fs-14);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.convMore:hover,
+.convMore[aria-expanded='true'] {
+  background: var(--dawn);
+  color: var(--ink);
+}
+
+.convMenu {
+  position: absolute;
+  top: 28px;
+  right: 4px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 96px;
+  padding: 4px;
+  border: 1px solid var(--rice-line);
+  border-radius: var(--radius-console);
+  background: var(--dawn);
+  box-shadow: var(--shadow-float, 0 8px 24px rgba(19, 50, 44, 0.12));
+}
+
+.convMenu button {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-console);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--fs-13, 13px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.convMenu button:hover {
+  background: var(--rice-sunken);
+}
+
+.convMenuDanger {
+  color: var(--cinnabar) !important;
+}
+
+/* 搜索框：会话最多 50 条，前端过滤足够 */
+.railSearchWrap {
+  margin-bottom: calc(var(--sp-3) * -1);
+}
+
+.railSearch {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--rice-line);
+  border-radius: var(--radius-console);
+  background: var(--dawn);
+  color: var(--ink);
+  font-size: var(--fs-13, 13px);
+}
+
+.railSearch:focus {
+  outline: none;
+  border-color: var(--mint-deep, var(--rice-line));
+  background: #fff;
+}
+
+.railCount {
+  font-size: var(--fs-12);
+  color: var(--ink-faint);
+}
+
+/* 日期分组：标题小一号、淡一档 */
+.railGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.railGroupTitle {
+  padding: var(--sp-2) var(--sp-2) 2px;
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+  letter-spacing: 0.06em;
 }
 
 .convActions {

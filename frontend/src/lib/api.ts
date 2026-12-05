@@ -15,11 +15,13 @@ import type {
   ConversationDetail,
   ConversationItem,
   ConversationListResponse,
+  CorpusResponse,
+  DocumentListResponse,
+  DocumentUploadResponse,
   ErrorListResponse,
   ErrorResponse,
   HealthResponse,
   QaRecordListResponse,
-  ReindexStatus,
   Session,
 } from './types'
 
@@ -192,14 +194,14 @@ export function adminHealthDeep(): Promise<HealthResponse> {
 }
 
 export function adminRecords(
-  limit = 20,
+  limit = 10,
   page = 1,
   status?: string,
-  graphPath?: 'template' | 'nl2cypher' | 'none',
+  mode?: 'rag' | 'graph' | 'hybrid' | 'agent',
 ): Promise<QaRecordListResponse> {
   const query = new URLSearchParams({ limit: String(limit), page: String(page) })
   if (status) query.set('status', status)
-  if (graphPath) query.set('graph_path', graphPath)
+  if (mode) query.set('mode', mode)
   return request<QaRecordListResponse>(`/v1/admin/records?${query.toString()}`)
 }
 
@@ -231,10 +233,38 @@ export function adminErrors(limit = 50, level?: string): Promise<ErrorListRespon
   return request<ErrorListResponse>(`/v1/admin/errors?${query.toString()}`)
 }
 
-export function reindex(): Promise<ReindexStatus> {
-  return request<ReindexStatus>('/v1/admin/reindex', { method: 'POST' })
+/** 上次构建的语料快照；manifest 不可读时 `available=false`。 */
+export function adminCorpus(): Promise<CorpusResponse> {
+  return request<CorpusResponse>('/v1/admin/corpus')
 }
 
-export function reindexStatus(): Promise<ReindexStatus> {
-  return request<ReindexStatus>('/v1/admin/reindex')
+/** 上传目录里的 PDF 列表。 */
+export function adminDocuments(): Promise<DocumentListResponse> {
+  return request<DocumentListResponse>('/v1/admin/documents')
+}
+
+/**
+ * 上传一个 PDF：原始字节 + `X-Filename`，不走 multipart。
+ *
+ * 后端只落盘、不入库；文件名按 URL 编码放在头里，中文名不会乱码。
+ */
+export function uploadDocument(file: File): Promise<DocumentUploadResponse> {
+  return request<DocumentUploadResponse>(
+    '/v1/admin/documents',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/pdf',
+        'X-Filename': encodeURIComponent(file.name),
+      },
+      body: file,
+    },
+    120_000,
+  )
+}
+
+export function deleteDocument(name: string): Promise<DocumentListResponse> {
+  return request<DocumentListResponse>(`/v1/admin/documents/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  })
 }

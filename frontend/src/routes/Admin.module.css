@@ -1,46 +1,130 @@
-.page {
-  max-width: var(--container);
-  margin: 0 auto;
-  padding: var(--sp-7) var(--sp-6) var(--sp-9);
+/* --- 左栏 + 内容区 --- */
+.shell {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  height: 100vh;
+  background: var(--dawn);
 }
 
-.header {
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5) var(--sp-3);
+  border-right: 1px solid var(--rule);
+  background: var(--rice, #fbfdfc);
+}
+
+.railHead {
+  padding: 0 var(--sp-3) var(--sp-3);
+  border-bottom: 1px solid var(--rice-line, var(--rule));
+}
+
+.railBrand {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--pine);
+}
+
+.railSub {
+  margin-top: 2px;
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.railNav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navItem {
+  padding: 9px var(--sp-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--fs-14);
+  text-align: left;
+  cursor: pointer;
+}
+
+.navItem:hover {
+  background: var(--rice-line, rgba(19, 50, 44, 0.06));
+}
+
+.navItem[data-active='true'] {
+  background: var(--mint);
+  color: var(--pine);
+  font-weight: 600;
+}
+
+.railFoot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: auto;
+  padding: var(--sp-3) var(--sp-3) 0;
+  border-top: 1px solid var(--rice-line, var(--rule));
+}
+
+.railUser {
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.railLogout {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--fs-13, 13px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.railLogout:hover {
+  color: var(--pine);
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-5);
-  padding-bottom: var(--sp-5);
+  padding: var(--sp-5) var(--sp-6) var(--sp-4);
   border-bottom: 1px solid var(--rule);
-}
-
-.headerLeft {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
 }
 
 .title {
   font-family: var(--font-serif);
-  font-size: 30px;
+  font-size: 26px;
   font-weight: 600;
   line-height: 1.25;
 }
 
 .subtitle {
+  margin-top: 2px;
   color: var(--ink-soft);
   font-size: var(--fs-13, 13px);
 }
 
-.role {
-  color: var(--mist);
-  font-size: var(--fs-14);
-}
-
-.headerRight {
+.content {
   display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  font-size: var(--fs-14);
+  flex-direction: column;
+  gap: var(--sp-5);
+  min-height: 0;
+  padding: var(--sp-5) var(--sp-6) var(--sp-7);
+  overflow-y: auto;
 }
 
 .headActions {
@@ -354,6 +438,110 @@
 
 .wide {
   grid-column: 1 / -1;
+}
+
+/* 筛选分两组：状态与模式各占一段，中间用竖线隔开，避免又变成两排「看起来同级」的判断 */
+.filterBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-5);
+  margin-bottom: var(--sp-4);
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px dashed var(--rule);
+}
+
+.filterGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.filterLabel {
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+/* 页脚的本页分布：紧跟列表，不再贴着筛选栏 */
+.pageSummary {
+  margin-top: var(--sp-3);
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+/* 清空这种不可恢复的操作放列表最底部，和「刷新」分开 */
+.dangerZone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-top: var(--sp-5);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--rule);
+}
+
+/* --- 上传暂存区 --- */
+.docList {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.docRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 28px;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--rice-line, var(--rule));
+}
+
+.docRow:last-child {
+  border-bottom: 0;
+}
+
+.docName {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-14);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docMeta {
+  color: var(--mist);
+  font-size: var(--fs-12);
+}
+
+.docDelete {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--mist);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.docDelete:hover {
+  background: var(--cinnabar-soft, rgba(180, 83, 63, 0.1));
+  color: var(--cinnabar);
+}
+
+.levelTag {
+  font-size: var(--fs-12);
+}
+
+.levelTag[data-level='warning'] {
+  color: var(--amber);
+}
+
+.levelTag[data-level='error'] {
+  color: var(--cinnabar);
 }
 
 .card {

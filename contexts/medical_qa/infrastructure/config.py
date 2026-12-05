@@ -77,6 +77,8 @@ class Settings(BaseSettings):
 
     # --- 语料与切分 ---
     data_dir: str = "data/大健康资料文档"
+    # 管理端上传的 PDF 先落这里：与语料目录分开，不会被入库脚本自动扫到
+    upload_dir: str = "data/uploads"
     dict_dir: str = "dict"
     bm25_index_path: str = "var/bm25_index.json"
     chunk_size: int = 500
@@ -183,6 +185,15 @@ class Settings(BaseSettings):
             语料目录绝对路径。
         """
         return self.resolve(self.data_dir)
+
+    @property
+    def upload_path(self) -> Path:
+        """返回管理端上传暂存目录。
+
+        Returns:
+            上传目录绝对路径；默认 `data/uploads`。
+        """
+        return self.resolve(self.upload_dir)
 
     @property
     def milvus_path(self) -> Path:

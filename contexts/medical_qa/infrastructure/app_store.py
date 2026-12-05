@@ -379,6 +379,7 @@ class AppStore:
         status: str | None = None,
         handled: bool | None = None,
         graph_path: str | None = None,
+        mode: str | None = None,
     ) -> list[dict[str, Any]]:
         """查询最近的问答记录（可分页）。
 
@@ -390,6 +391,7 @@ class AppStore:
             handled: True / False 过滤处理状态；None 表示全部。
             graph_path: 按图谱路径精确过滤（template / nl2cypher / none）；
                 None 表示全部。改造前的旧记录该列为 NULL，不会被这三种值命中。
+            mode: 按回答模式精确过滤（rag / graph / hybrid / agent）；None 表示全部。
 
         Returns:
             记录字典列表，按时间倒序。
@@ -413,6 +415,9 @@ class AppStore:
         if graph_path:
             where.append("graph_path = ?")
             params.append(graph_path)
+        if mode:
+            where.append("mode = ?")
+            params.append(mode)
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
@@ -455,6 +460,7 @@ class AppStore:
         status: str | None = None,
         handled: bool | None = None,
         graph_path: str | None = None,
+        mode: str | None = None,
     ) -> int:
         """统计问答记录总数（分页与管理页页脚展示用）。
 
@@ -462,6 +468,7 @@ class AppStore:
             status: 与 `recent_qa` 同义：`poor` 表示依据不足或错误，其它值精确匹配。
             handled: 是否已处理；None 表示全部。
             graph_path: 按图谱路径过滤（template / nl2cypher / none）。
+            mode: 按回答模式过滤（rag / graph / hybrid / agent）。
 
         Returns:
             符合条件的记录条数。
@@ -480,6 +487,9 @@ class AppStore:
         if graph_path:
             where.append("graph_path = ?")
             params.append(graph_path)
+        if mode:
+            where.append("mode = ?")
+            params.append(mode)
         if where:
             sql += " WHERE " + " AND ".join(where)
         with self._connect() as conn:

@@ -1,4 +1,4 @@
-﻿"""重建服务的可观测性：进度、空语料、失败上报与上次构建信息。"""
+"""重建服务的可观测性：进度、空语料、失败上报与上次构建信息。"""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def test_failure_calls_error_reporter(tmp_path: Path):
     assert "disk full" not in str(status)
     assert reported[0]["level"] == "error"
     assert reported[0]["code"] == "reindex_failed"
-    assert reported[0]["path"] == "/v1/admin/reindex"
+    assert reported[0]["path"] == "reindex"
     assert "disk full" in reported[0]["detail"]
 
 

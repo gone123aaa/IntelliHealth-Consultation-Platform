@@ -181,7 +181,45 @@ export interface QaRecordSummary {
   template: number
   nl2cypher: number
   none: number
+  /** 被资格门槛真正拦下的条数（不含影子期只记录的 shadow:）。 */
   gate_blocked: number
+  rag: number
+  graph: number
+  hybrid: number
+  agent: number
+  /** 旧调用方/探针走的 auto：不在界面上，但记录里会出现。 */
+  auto: number
+}
+
+/** 上次构建的语料快照（概览页用）。 */
+export interface CorpusResponse {
+  files: number
+  pages: number
+  chunks: number
+  elapsed_s: number
+  built_at: string | null
+  collection: string
+  /** manifest 是否可读；false 时上面的数字都不可信。 */
+  available: boolean
+}
+
+/** 上传目录里的一个 PDF。 */
+export interface DocumentItem {
+  name: string
+  size: number
+  modified_at: string
+  sha256: string
+}
+
+export interface DocumentListResponse {
+  items: DocumentItem[]
+  directory: string
+}
+
+export interface DocumentUploadResponse {
+  duplicate: boolean
+  name: string
+  items: DocumentItem[]
 }
 
 export interface QaRecordListResponse {

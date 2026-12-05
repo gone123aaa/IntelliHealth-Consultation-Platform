@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ApiError,
@@ -55,6 +55,8 @@ const MODE_LABEL_MAP: Record<string, string> = MODE_LABELS
 
 function modeLabel(value: string | null): string {
   if (!value) return '—'
+  // auto 是旧调用方与探针脚本留下的记录，界面上不提供，但列表里要能读懂
+  if (value === 'auto') return '自动'
   return MODE_LABEL_MAP[value] ?? value
 }
 
@@ -70,6 +72,18 @@ function shortTime(iso: string): string {
   return sameDay
     ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
     : `${date.getMonth() + 1}-${date.getDate()}`
+}
+
+/** 左栏按日期分组：今天 / 7 天内 / 更早，和常见聊天工具一致。 */
+function dayGroup(iso: string): '今天' | '7 天内' | '更早' {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '更早'
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const time = date.getTime()
+  if (time >= startOfToday) return '今天'
+  if (time >= startOfToday - 6 * 24 * 3600 * 1000) return '7 天内'
+  return '更早'
 }
 
 const STATUS_LABELS: Partial<Record<ChatStatus, string>> = {
@@ -200,6 +214,10 @@ export default function Console() {
   /** 对话开始后参考问题不再常驻，改成输入框上方一个可开合的面板 */
   const [promptsOpen, setPromptsOpen] = useState(false)
   const [railError, setRailError] = useState<string | null>(null)
+  /** 左栏搜索：会话最多 50 条，前端过滤就够，不打后端 */
+  const [railQuery, setRailQuery] = useState('')
+  /** 行内「⋯」展开的是哪一条；同一时间只开一个 */
+  const [railMenu, setRailMenu] = useState<string | null>(null)
   const { session, setSession } = useSession()
   const navigate = useNavigate()
 
@@ -396,6 +414,18 @@ export default function Console() {
       setRailError(error instanceof ApiError ? error.message : '清空失败')
     }
   }
+
+  /** 左栏：先按关键词过滤，再按日期分组；空组不渲染 */
+  const railGroups = useMemo(() => {
+    const keyword = railQuery.trim().toLowerCase()
+    const visible = keyword
+      ? conversations.filter((item) => item.title.toLowerCase().includes(keyword))
+      : conversations
+    const order = ['今天', '7 天内', '更早'] as const
+    return order
+      .map((label) => ({ label, items: visible.filter((item) => dayGroup(item.updated_at) === label) }))
+      .filter((group) => group.items.length > 0)
+  }, [conversations, railQuery])
 
   const messages = threads[mode]
   const isBusy = Boolean(busy[mode])
@@ -735,13 +765,27 @@ export default function Console() {
 
   return (
     <div className={styles.page}>
-      {/* 左：会话 */}
+      {/* 左：会话（搜索 + 日期分组 + 行内 ⋯） */}
       <aside className={styles.rail}>
         <button type="button" className={styles.newChat} onClick={startNewConversation}>
           + 新建对话
         </button>
+
+        <div className={styles.railSearchWrap}>
+          <input
+            className={styles.railSearch}
+            type="search"
+            placeholder="搜索会话"
+            value={railQuery}
+            onChange={(event) => setRailQuery(event.target.value)}
+            aria-label="搜索会话"
+          />
+        </div>
+
         <div className={styles.railHead}>
-          <span>会话</span>
+          <span className={styles.railCount}>
+            会话 {railGroups.reduce((sum, group) => sum + group.items.length, 0)} 条
+          </span>
           <span className={styles.railActions}>
             <button
               type="button"
@@ -757,29 +801,71 @@ export default function Console() {
             </button>
           </span>
         </div>
+
         {railError && <p className={styles.railError}>{railError}</p>}
-        {conversations.map((item) => (
-          <div key={item.id} className={styles.convRow} data-active={item.id === conversationId}>
-            <button type="button" className={styles.convItem} onClick={() => void tryOpen(item.id)}>
-              <span className={styles.convTitle}>{item.title}</span>
-              <span className={styles.convMeta}>
-                <span className={styles.convMetaText}>
-                  {item.message_count} 条 · {shortTime(item.updated_at)}
-                </span>
-                {item.mode && <span className={styles.convMode}>{modeLabel(item.mode)}</span>}
-              </span>
-            </button>
-            <span className={styles.convActions}>
-              <button type="button" className={styles.convAction} title="重命名" onClick={() => void rename(item)}>
-                ✎
-              </button>
-              <button type="button" className={styles.convAction} title="删除" onClick={() => void remove(item)}>
-                ×
-              </button>
-            </span>
-          </div>
+
+        {railGroups.map((group) => (
+          <section key={group.label} className={styles.railGroup}>
+            <p className={styles.railGroupTitle}>{group.label}</p>
+            {group.items.map((item) => (
+              <div
+                key={item.id}
+                className={styles.convRow}
+                data-active={item.id === conversationId}
+                onMouseLeave={() => setRailMenu((open) => (open === item.id ? null : open))}
+              >
+                <button type="button" className={styles.convItem} onClick={() => void tryOpen(item.id)}>
+                  <span className={styles.convTitle}>{item.title}</span>
+                  <span className={styles.convMeta}>
+                    <span className={styles.convMetaText}>
+                      {item.message_count} 条 · {shortTime(item.updated_at)}
+                    </span>
+                    {item.mode && <span className={styles.convMetaMode}>{modeLabel(item.mode)}</span>}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.convMore}
+                  aria-label={`管理会话「${item.title}」`}
+                  aria-expanded={railMenu === item.id}
+                  onClick={() => setRailMenu((open) => (open === item.id ? null : item.id))}
+                >
+                  ⋯
+                </button>
+                {railMenu === item.id && (
+                  <div className={styles.convMenu} role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setRailMenu(null)
+                        void rename(item)
+                      }}
+                    >
+                      重命名
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.convMenuDanger}
+                      onClick={() => {
+                        setRailMenu(null)
+                        void remove(item)
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </section>
         ))}
+
         {conversations.length === 0 && <p className={styles.railEmpty}>还没有会话，直接提问就会新建一个。</p>}
+        {conversations.length > 0 && railGroups.length === 0 && (
+          <p className={styles.railEmpty}>没有匹配「{railQuery.trim()}」的会话。</p>
+        )}
       </aside>
 
       {/* 中：对话（单栏，依据收进各自答案下方） */}

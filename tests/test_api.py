@@ -252,24 +252,21 @@ def test_chat_error_is_masked():
 
 
 def test_admin_requires_login():
-    r = make_client(as_role=None).post("/v1/admin/reindex")
+    r = make_client(as_role=None).get("/v1/admin/records")
     assert r.status_code == 401
 
 
 def test_admin_rejects_normal_user():
-    r = make_client(as_role="user").post("/v1/admin/reindex")
+    r = make_client(as_role="user").get("/v1/admin/records")
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "forbidden"
 
 
-def test_admin_allows_admin_role():
-    service = FakeReindex()
-    client = make_client(reindex=service, as_role="admin")
-    ok = client.post("/v1/admin/reindex")
-    assert ok.status_code == 202
-    assert ok.json()["status"] == "started"
-    assert service.started == 1
-    assert client.get("/v1/admin/reindex").json()["ok"] is True
+def test_admin_reindex_endpoint_is_removed():
+    """2026-12-05：重建入口从管理端下线（服务保留，改由运维脚本触发）。"""
+    admin = make_client(as_role="admin")
+    assert admin.post("/v1/admin/reindex").status_code == 404
+    assert admin.get("/v1/admin/reindex").status_code == 404
 
 
 def test_admin_health_and_config():
@@ -388,7 +385,7 @@ def test_qa_records_list_and_filter_poor():
     assert admin.get("/v1/admin/records", params={"status": "ok"}).json()["items"][0]["question"] == "高血压有什么症状"
 
 
-def test_qa_records_filter_by_graph_path_and_summary():
+def test_qa_records_filter_by_mode_and_summary():
     settings = make_settings()
     graph_client = make_client(
         qa=FakeQA(
@@ -420,14 +417,19 @@ def test_qa_records_filter_by_graph_path_and_summary():
         "nl2cypher": 1,
         "none": 0,
         "gate_blocked": 0,
+        "rag": 1,
+        "graph": 1,
+        "hybrid": 0,
+        "agent": 0,
+        "auto": 0,
     }
 
-    only_generated = admin.get("/v1/admin/records", params={"graph_path": "nl2cypher"}).json()
-    assert [item["question"] for item in only_generated["items"]] == ["高血压有什么症状"]
-    assert only_generated["items"][0]["graph_path"] == "nl2cypher"
+    only_graph = admin.get("/v1/admin/records", params={"mode": "graph"}).json()
+    assert [item["question"] for item in only_graph["items"]] == ["高血压有什么症状"]
+    assert only_graph["items"][0]["mode"] == "graph"
 
     # 非枚举值直接被接口挡下，避免拼错参数静默返回全量
-    assert admin.get("/v1/admin/records", params={"graph_path": "drop"}).status_code == 422
+    assert admin.get("/v1/admin/records", params={"mode": "drop"}).status_code == 422
 
 
 def test_generated_cypher_is_echoed_and_stored_with_the_message():
@@ -479,8 +481,8 @@ def test_qa_records_paginate():
     assert over["items"] == [] and over["total"] == 5
     # 页码非法值被接口挡下
     assert admin.get("/v1/admin/records", params={"page": 0}).status_code == 422
-    # 默认每页 20 条（不带 limit 的老调用也是这个口径）
-    assert admin.get("/v1/admin/records").json()["page_size"] == 20
+    # 默认每页 10 条（管理端 2026-12-05 从 20 收窄）
+    assert admin.get("/v1/admin/records").json()["page_size"] == 10
 
 
 def test_qa_record_handled_toggle_and_delete():

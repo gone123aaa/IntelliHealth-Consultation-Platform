@@ -12,18 +12,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from contexts.medical_qa.application.reindex import last_build
 from contexts.medical_qa.domain.model import AnswerStatus, EvidenceKind
 from contexts.medical_qa.infrastructure.app_store import EDITABLE_SETTINGS, AppStore, coerce_setting
 from contexts.medical_qa.infrastructure.health import HealthReport
@@ -44,6 +50,10 @@ from contexts.medical_qa.interfaces.schema import (
     ConversationListResponse,
     ConversationMessage,
     ConversationRename,
+    CorpusResponse,
+    DocumentItem,
+    DocumentListResponse,
+    DocumentUploadResponse,
     ErrorBody,
     ErrorEventItem,
     ErrorListResponse,
@@ -61,6 +71,102 @@ from contexts.medical_qa.interfaces.schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 上传只收 PDF：入库脚本只扫 *.pdf，收别的格式等于收一个永远不会被处理的东西
+_UPLOAD_SUFFIX = ".pdf"
+_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+# 文件名里不能出现的字符：路径分隔符与 Windows 保留字符
+_BAD_NAME_CHARS = set('<>:"|?*\\/')
+
+
+def _safe_upload_name(raw: str) -> str | None:
+    """把上传头里的文件名收敛成一个安全的 basename。
+
+    头里的中文名按 URL 编码传来，这里解码；任何路径成分（`/`、`..`、盘符）都被剥掉，
+    只留最后一节。名字不合法或不是 PDF 时返回 None，由调用方回 400。
+
+    Args:
+        raw: 请求头 `X-Filename` 的原始值（可能经过 URL 编码）。
+
+    Returns:
+        安全的文件名；不合法时 None。
+    """
+    name = unquote(raw or "").strip()
+    # 只接受文件名本身：带路径成分的一律拒绝，不做"剥掉目录"的宽容处理
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        return None
+    if not name.lower().endswith(_UPLOAD_SUFFIX):
+        return None
+    if any(char in _BAD_NAME_CHARS for char in name):
+        return None
+    return name
+
+
+def _file_sha256(path: Path) -> str:
+    """算文件的 sha256（分块读，避免整篇读进内存）。
+
+    Args:
+        path: 文件路径。
+
+    Returns:
+        十六进制摘要。
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _document_items(directory: Path) -> list[DocumentItem]:
+    """列出上传目录里的 PDF，按修改时间倒序。
+
+    Args:
+        directory: 上传目录；不存在时返回空列表。
+
+    Returns:
+        `DocumentItem` 列表。
+    """
+    if not directory.is_dir():
+        return []
+    items: list[DocumentItem] = []
+    for path in directory.glob(f"*{_UPLOAD_SUFFIX}"):
+        try:
+            stat = path.stat()
+            items.append(
+                DocumentItem(
+                    name=path.name,
+                    size=stat.st_size,
+                    modified_at=datetime.fromtimestamp(stat.st_mtime, timezone.utc)
+                    .replace(microsecond=0)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                    sha256=_file_sha256(path),
+                )
+            )
+        except OSError:
+            continue
+    items.sort(key=lambda item: item.modified_at, reverse=True)
+    return items
+
+
+# 门槛「真正拦下」的原因。`shadow:` 前缀是灰度期只记录、不拦截，不算拦下；
+# `intent_anchor` / `multi_anchor` 是放行的理由，也不该计入。
+_BLOCKED_GATE_REASONS = frozenset({"no_graph_intent", "no_anchor", "result_not_anchored"})
+
+
+def _is_gate_blocked(gate: str | None) -> bool:
+    """判断一条记录的 gate 是不是"真的被门槛拦下"。
+
+    Args:
+        gate: 记录里的 gate 值，可能带 `shadow:` 前缀。
+
+    Returns:
+        True 表示被拦下；影子记录、放行理由与空值都返回 False。
+    """
+    if not gate or gate.startswith("shadow:"):
+        return False
+    return gate in _BLOCKED_GATE_REASONS
 
 
 def _title_from(question: str) -> str:
@@ -468,11 +574,13 @@ def create_app(container: Container | None = None) -> FastAPI:
             )
         except Exception:
             logger.warning("failed to record qa", exc_info=True)
-        # 只记录「机器故障导致的失败」，不记录依据不足（那是正常的业务结论）
+        # 只记录「机器故障导致的失败」，不记录依据不足（那是正常的业务结论）。
+        # 护栏拦下的内容（UNSAFE）记 warning：它不是系统故障，但属于安全信号，要留痕。
         if answer.status is AnswerStatus.ERROR:
+            code = answer.intent or "answer_error"
             store.record_error(
-                level="error",
-                code=answer.intent or "answer_error",
+                level="warning" if code == "UNSAFE" else "error",
+                code=code,
                 message=answer.text[:120],
                 path="/v1/chat",
                 elapsed_ms=answer.elapsed_ms,
@@ -642,22 +750,21 @@ def create_app(container: Container | None = None) -> FastAPI:
     # --- 问答记录（管理员）---
     @app.get("/v1/admin/records", response_model=QaRecordListResponse, tags=["admin"])
     def admin_records(
-        limit: int = 20,
+        limit: int = 10,
         page: int = Query(1, ge=1),
         status: str | None = None,
         handled: bool | None = None,
-        graph_path: Literal["template", "nl2cypher", "none"] | None = None,
+        mode: Literal["rag", "graph", "hybrid", "agent"] | None = None,
         _: Session = Depends(admin_user),
     ) -> QaRecordListResponse:
         """返回最近的问答记录（分页）。
 
         Args:
-            limit: 每页条数（服务端收敛到 1~200）。
+            limit: 每页条数（服务端收敛到 1~200），管理端固定 10。
             page: 页码，从 1 开始；超出范围时返回空列表但 `total` 仍给出。
             status: `poor` 表示只看依据不足与错误，其它值按状态精确过滤。
             handled: 是否已处理；None 表示全部。
-            graph_path: 按图谱路径筛选（template / nl2cypher / none）；
-                None 表示全部。旧记录的该列为空，不会命中这三个值。
+            mode: 按回答模式筛选（rag / graph / hybrid / agent）；None 表示全部。
 
         Returns:
             按时间倒序的记录列表，附本页分布、总条数与页码。
@@ -669,10 +776,13 @@ def create_app(container: Container | None = None) -> FastAPI:
             offset=(current - 1) * page_size,
             status=status,
             handled=handled,
-            graph_path=graph_path,
+            mode=mode,
         )
         items = [QaRecordItem(**row) for row in rows]
-        summary = QaRecordSummary(total=len(items), gate_blocked=sum(1 for i in items if i.gate))
+        summary = QaRecordSummary(
+            total=len(items),
+            gate_blocked=sum(1 for item in items if _is_gate_blocked(item.gate)),
+        )
         for item in items:
             if item.graph_path == "template":
                 summary.template += 1
@@ -680,10 +790,21 @@ def create_app(container: Container | None = None) -> FastAPI:
                 summary.nl2cypher += 1
             elif item.graph_path == "none":
                 summary.none += 1
+            if item.mode == "rag":
+                summary.rag += 1
+            elif item.mode == "graph":
+                summary.graph += 1
+            elif item.mode == "hybrid":
+                summary.hybrid += 1
+            elif item.mode == "agent":
+                summary.agent += 1
+            elif item.mode == "auto":
+                # 老调用方与探针脚本会走 auto：旧路由不是界面上的模式，但记录里要能数出来
+                summary.auto += 1
         return QaRecordListResponse(
             items=items,
             summary=summary,
-            total=store.qa_count(status=status, handled=handled, graph_path=graph_path),
+            total=store.qa_count(status=status, handled=handled, mode=mode),
             page=current,
             page_size=page_size,
         )
@@ -710,33 +831,112 @@ def create_app(container: Container | None = None) -> FastAPI:
         """
         return {"deleted": store.clear_qa()}
 
-    @app.post("/v1/admin/reindex", status_code=202, tags=["admin"])
-    def reindex(_: Session = Depends(admin_user)) -> dict:
-        """触发一次向量库重建（异步）。
+    @app.get("/v1/admin/corpus", response_model=CorpusResponse, tags=["admin"])
+    def admin_corpus(_: Session = Depends(admin_user)) -> CorpusResponse:
+        """返回上次构建的语料快照（概览页用）。
 
         Returns:
-            启动状态字典；已在运行时返回 already_running。
-
-        Raises:
-            HTTPException: 重建服务未装配时返回 503。
+            文件数 / 页数 / 块数 / 构建时间；manifest 不可读时 `available=False`。
         """
-        if container.reindex is None:
-            raise HTTPException(status_code=503, detail="reindex unavailable")
-        return container.reindex.start()
+        snapshot = last_build(settings)
+        if not snapshot:
+            return CorpusResponse(available=False)
+        manifest = {}
+        try:
+            manifest_path = settings.resolve("var/ingest_manifest.json")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+        report = manifest.get("report") or {}
+        return CorpusResponse(
+            files=int(snapshot.get("files") or 0),
+            pages=int(report.get("pages") or 0),
+            chunks=int(snapshot.get("chunks") or 0),
+            elapsed_s=float(snapshot.get("elapsed_s") or 0.0),
+            built_at=str(snapshot.get("created_at") or "") or None,
+            collection=str(snapshot.get("collection") or ""),
+            available=True,
+        )
 
-    @app.get("/v1/admin/reindex", tags=["admin"])
-    def reindex_status(_: Session = Depends(admin_user)) -> dict:
-        """查询重建状态。
+    # --- 文献上传（管理员）---
+    # 只落盘、不入库：语料目录与上传目录是分开的，运维把文件拷进语料目录后再跑入库脚本。
+    @app.get("/v1/admin/documents", response_model=DocumentListResponse, tags=["admin"])
+    def list_documents(_: Session = Depends(admin_user)) -> DocumentListResponse:
+        """列出上传目录里的 PDF。"""
+        directory = settings.upload_path
+        return DocumentListResponse(items=_document_items(directory), directory=settings.upload_dir)
+
+    @app.post("/v1/admin/documents", response_model=DocumentUploadResponse, tags=["admin"])
+    async def upload_document(request: Request, _: Session = Depends(admin_user)) -> DocumentUploadResponse:
+        """接收一个 PDF 并落盘（按内容哈希去重）。
+
+        不用 multipart：`python-multipart` 不在依赖里，前端直接发原始字节，
+        文件名放在 `X-Filename` 头里（URL 编码，兼容中文）。
 
         Returns:
-            状态快照字典。
+            是否重复、实际文件名与最新列表。
 
         Raises:
-            HTTPException: 重建服务未装配时返回 503。
+            HTTPException: 文件名不合法或超过大小上限时返回 400。
         """
-        if container.reindex is None:
-            raise HTTPException(status_code=503, detail="reindex unavailable")
-        return container.reindex.status()
+        name = _safe_upload_name(request.headers.get("x-filename", ""))
+        if name is None:
+            raise HTTPException(status_code=400, detail="invalid_filename")
+        declared = request.headers.get("content-length")
+        if declared and int(declared) > _UPLOAD_MAX_BYTES:
+            raise HTTPException(status_code=400, detail="file_too_large")
+        payload = await request.body()
+        if not payload:
+            raise HTTPException(status_code=400, detail="empty_file")
+        if len(payload) > _UPLOAD_MAX_BYTES:
+            raise HTTPException(status_code=400, detail="file_too_large")
+
+        directory = settings.upload_path
+        directory.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(payload).hexdigest()
+        for existing in _document_items(directory):
+            if existing.sha256 == digest:
+                return DocumentUploadResponse(
+                    duplicate=True, name=existing.name, items=_document_items(directory)
+                )
+
+        target = directory / name
+        # 同名不同内容：加序号，不覆盖已有文件
+        stem, suffix = target.stem, target.suffix
+        index = 2
+        while target.exists():
+            target = directory / f"{stem} ({index}){suffix}"
+            index += 1
+        # 先写临时文件再改名：写一半失败不会留下一个坏 PDF
+        temp = target.with_suffix(target.suffix + ".part")
+        temp.write_bytes(payload)
+        temp.replace(target)
+        logger.info("document uploaded: %s (%d bytes)", target.name, len(payload))
+        return DocumentUploadResponse(duplicate=False, name=target.name, items=_document_items(directory))
+
+    @app.delete("/v1/admin/documents/{name}", response_model=DocumentListResponse, tags=["admin"])
+    def delete_document(name: str, _: Session = Depends(admin_user)) -> DocumentListResponse:
+        """删除上传目录里的一个文件。
+
+        Args:
+            name: 文件名（只接受 basename，拒绝路径成分）。
+
+        Returns:
+            删除后的最新列表。
+
+        Raises:
+            HTTPException: 文件名不合法返回 400；文件不存在返回 404。
+        """
+        safe = _safe_upload_name(name)
+        if safe is None:
+            raise HTTPException(status_code=400, detail="invalid_filename")
+        directory = settings.upload_path
+        target = directory / safe
+        if target.parent.resolve() != directory.resolve() or not target.is_file():
+            raise HTTPException(status_code=404, detail="document_not_found")
+        target.unlink()
+        logger.info("document deleted: %s", safe)
+        return DocumentListResponse(items=_document_items(directory), directory=settings.upload_dir)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(request: Request, exc: RequestValidationError):
@@ -771,6 +971,11 @@ def create_app(container: Container | None = None) -> FastAPI:
                 "conversation_mode_mismatch",
                 "这个会话用的是另一种检索方式，换方式请新建会话。",
             ),
+            # 文献上传：给可区分的错误码，前端按码提示，而不是笼统的 http_error
+            "invalid_filename": ("invalid_filename", "文件名不合法：只接受一个 PDF 文件名，不能带路径。"),
+            "file_too_large": ("file_too_large", "文件超过 20 MB 上限。"),
+            "empty_file": ("empty_file", "文件内容为空。"),
+            "document_not_found": ("document_not_found", "上传目录里没有这个文件。"),
         }.get(str(exc.detail))
         if business is not None:
             code, message = business
