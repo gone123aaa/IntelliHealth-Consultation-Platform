@@ -42,7 +42,9 @@
 | `POST /v1/auth/login` | 无（凭账号密码换会话） |
 | `POST /v1/auth/logout`、`GET /v1/auth/me` | 是（未登录时 401，由前端跳到登录页） |
 | `POST /v1/chat` | **需登录**（HttpOnly Cookie 会话）；**管理员调用返回 403**（v3） |
-| `POST/GET /v1/admin/reindex`、`/v1/admin/health`、`/v1/admin/health/deep`、`/v1/admin/config`、`/v1/admin/errors`、`/v1/admin/records` | **需管理员角色**，非管理员 403 |
+| `/v1/admin/health`、`/v1/admin/health/deep`、`/v1/admin/config`、`/v1/admin/errors`、`/v1/admin/records`、`/v1/admin/corpus`、`/v1/admin/documents` | **需管理员角色**，非管理员 403 |
+
+> **v11 变更**：`/v1/admin/reindex`（POST/GET）**下线**（重建改由运维脚本执行）；新增 `/v1/admin/corpus`（语料快照）与 `/v1/admin/documents`（上传暂存区的列表 / 上传 / 删除）。
 
 会话是一个 `HttpOnly; SameSite=Lax` 的 Cookie（默认名 `xl_session`，8 小时有效）。前端拿不到令牌本身，
 请求自动携带；登出由服务端清除 Cookie。
@@ -204,8 +206,8 @@
 | 1 | GET | `/` | 服务元信息 | 无 | v0 已实现 |
 | 2 | GET | `/health` | 依赖健康检查（浅检） | 无 | v0 已实现 |
 | 3 | POST | `/v1/chat` | 问答（核心） | 登录用户 | v0/v1 实现；v2 加登录；v3 拒绝管理员；v4 恢复 `agent` |
-| 4 | POST | `/v1/admin/reindex` | 触发向量库重建 | 管理员 | v0 已实现 |
-| 5 | GET | `/v1/admin/reindex` | 查询重建状态 | 管理员 | v0 已实现；v3 增进度与上次构建 |
+| 4 | GET | `/v1/admin/corpus` | 语料快照（篇数 / 页数 / 块数 / 上次构建） | 管理员 | **v11 新增** |
+| 5 | GET | `/v1/admin/documents` | 上传暂存区列表（另有 POST 上传 / DELETE 删除，见 §4.5） | 管理员 | **v11 新增** |
 | 6 | POST | `/v1/auth/login` | 登录 | 无 | v2 已实现 |
 | 7 | POST | `/v1/auth/logout` | 退出 | 登录用户 | v2 已实现 |
 | 8 | GET | `/v1/auth/me` | 当前会话 | 登录用户 | v2 已实现 |
@@ -451,55 +453,54 @@ v1 增加（可选，向后兼容）：
 
 ---
 
-### 4.4 `POST /v1/admin/reindex` — 触发重建
-
-需要管理员会话 Cookie（`xl_session`）。响应 202（`start()` 返回快照 + `status` 字段）：
+### 4.4 `GET /v1/admin/corpus` — 语料快照（v11 新增）
 
 ```json
 {
-  "status": "started",
-  "running": true,
-  "ok": null,
-  "started_at": 1793611200.42,
-  "finished_at": null,
-  "error": null,
-  "error_detail": null,
-  "progress": { "done": 0, "total": 0, "phase": "loading" },
-  "report": {},
-  "last_build": { "created_at": "2026-12-01T20:00:41", "files": 26, "chunks": 1277, "elapsed_s": 1855.6, "collection": "medical_chunks" }
+  "files": 25,
+  "pages": 200,
+  "chunks": 791,
+  "elapsed_s": 908.4,
+  "built_at": "2026-12-04T14:46:42",
+  "collection": "xinglin_chunks",
+  "available": true
 }
 ```
 
-已在运行时返回同一结构的 `"status": "already_running"`；若检测到**另一个进程**持有重建锁，则返回 `{"status": "already_running", "detail": "another reindex process is running"}`（此时**没有**快照字段）。
+- 数据来自 `var/ingest_manifest.json`；读不到时 `available=false`，其余字段为 0 / 空串。
+- **重建接口已下线**（`POST/GET /v1/admin/reindex` 返回 404）：换语料或索引损坏时，由运维停服后跑
+  `python -m contexts.medical_qa.cli ingest` 再重启——Milvus Lite 单进程独占，服务在跑时脚本会撞锁。
 
-| 错误 | 条件 |
+### 4.5 `/v1/admin/documents` — 上传暂存区（v11 新增）
+
+**GET**：列出 `data/uploads/` 里的 PDF，按修改时间倒序。
+
+```json
+{ "items": [{ "name": "指南.pdf", "size": 10240, "modified_at": "2026-12-05T02:40:34Z", "sha256": "…64 位…" }], "directory": "data/uploads" }
+```
+
+**POST**：不用 multipart，前端直接发原始字节，文件名放 `X-Filename`（URL 编码，兼容中文）。
+
+| 项 | 约定 |
 | --- | --- |
-| 401 | 未登录 |
-| 403 | 不是管理员 |
-| 503 | 重建服务未装配 |
-
-### 4.5 `GET /v1/admin/reindex` — 重建状态
-
-响应 200 为状态快照（无 `status` 字段，与 POST 不同）：
+| 请求头 | `Content-Type: application/pdf`、`X-Filename: %E6%8C%87%E5%8D%97.pdf` |
+| 大小上限 | 20 MB |
+| 去重 | 按内容 sha256；重复时返回 `duplicate=true`，不重复落盘 |
+| 同名不同内容 | 自动加 ` (2)` 后缀，不覆盖 |
 
 ```json
-{
-  "running": true,
-  "ok": null,
-  "started_at": 1793611200.42,
-  "finished_at": null,
-  "error": null,
-  "error_detail": null,
-  "progress": { "done": 320, "total": 1277, "phase": "embedding" },
-  "report": {},
-  "last_build": { "created_at": "2026-12-01T20:00:41", "files": 26, "chunks": 1277, "elapsed_s": 1855.6, "collection": "medical_chunks" }
-}
+{ "duplicate": false, "name": "指南.pdf", "items": [ … ] }
 ```
 
-- `progress`：`done` / `total` 是**已向量化的块数**，`phase` 取 `idle` / `loading` / `embedding` / `bm25` / `done`。
-- `last_build`：上一次成功构建的产物信息，读自 `var/ingest_manifest.json`；从未构建过为 `null`。
-- 失败时 `ok=false`、`error` 是异常类名、`error_detail` 是一句人话；同时写一条 `code=reindex_failed` 的异常日志。
-- `data/` 下没有可解析 PDF 时**不再假装成功**：`ok=false`、`error="empty_corpus"`，且不会清空已有索引。
+| 错误 | HTTP | code |
+| --- | --- | --- |
+| 不是 PDF / 带路径 / 空文件名 | 400 | `invalid_filename` |
+| 超过 20 MB | 400 | `file_too_large` |
+| 请求体为空 | 400 | `empty_file` |
+
+**DELETE `/v1/admin/documents/{name}`**：只接受文件名本身（拒绝路径成分），返回最新列表；文件不存在返回 404 `document_not_found`。
+
+> 只落盘、不入库：暂存区与语料目录分开，删除只动暂存区，不影响已入库内容。
 
 ### 4.6 `POST /v1/auth/login` — 登录（v2 新增）
 
@@ -586,12 +587,14 @@ v1 增加（可选，向后兼容）：
 - 只保留**最近 500 条**，超出自动删除最旧的。
 - **不保存用户问题原文**：这里只有路径、错误码、异常类型名与耗时。要连问题一起看，去问答记录（4.11）。
 - 只记「机器故障导致的失败」：依据不足（`insufficient`）是正常业务结论，不写这里。
+- **级别**（v11）：`error` = 系统故障（模型超时、依赖连不上、未捕获异常）；`warning` = 内容被拦
+  （护栏判定无依据、提示词注入被拒，`code` 以 `UNSAFE` 为主）。三枚 chip「全部 / 错误 / 警告」即按此筛选。
 
 ### 4.11 `GET /v1/admin/records` · `PATCH /v1/admin/records/{id}` · `DELETE /v1/admin/records` — 问答记录（管理员）
 
 与异常日志分开：异常日志回答「服务好不好」，问答记录回答「答得对不对」。
 
-`GET ?limit=20&page=2&status=poor&graph_path=nl2cypher`：
+`GET ?limit=10&page=2&status=poor&mode=graph`（v11：每页默认 10，筛选项从 `graph_path` 换成 `mode`）：
 
 ```json
 { "items": [
@@ -601,17 +604,21 @@ v1 增加（可选，向后兼容）：
     "question": "……", "answer": "……", "handled": false,
     "graph_path": "none", "gate": "no_graph_intent" }
   ],
-  "summary": { "total": 1, "template": 0, "nl2cypher": 0, "none": 1, "gate_blocked": 1 },
-  "total": 57, "page": 2, "page_size": 20 }
+  "summary": { "total": 1, "template": 0, "nl2cypher": 0, "none": 1, "gate_blocked": 1,
+               "rag": 0, "graph": 1, "hybrid": 0, "agent": 0, "auto": 0 },
+  "total": 57, "page": 2, "page_size": 10 }
 ```
 
-- `status`：`ok` / `degraded` / `insufficient` / `error`；特殊值 **`poor`** = `insufficient` + `error`，即「待改进」。
-- `graph_path`（**v8**）：`template` / `nl2cypher` / `none` 精确筛选；非枚举值返回 422。旧记录的该列为空，不会被这三个值命中。
-- `summary`（**v8**）：**本页**记录的路径分布，供筛选栏显示计数；不是全库统计（全库口径用 `scripts/gate_report.py`）。
-- `page`（**v9**）：页码，从 1 开始，`ge=1`，0 或负数返回 422；越界页返回空 `items` 但 `total` 照给，前端据此收住「下一页」。
-- `total` / `page_size`（**v9**）：按当前筛选条件统计的总条数与每页条数（`limit` 默认 20，收敛到 1~200）。
+- `status`：`ok` / `degraded` / `insufficient` / `error`；特殊值 **`poor`** = `insufficient` + `error`
+  （它只是这两个状态的并集，界面上不再单列「待改进」）。
+- `mode`（**v7**）：`rag` / `graph` / `hybrid` / `agent` 精确筛选；非枚举值返回 422。
+  参数 `graph_path` 已从接口移除（内部实现细节，对使用者没有意义）。
+- `summary`（**v7**）：本页记录的**状态与模式**分布；`gate_blocked` 只算**真正被拦下**的
+  （`no_graph_intent` / `no_anchor` / `result_not_anchored`），影子期的 `shadow:` 前缀不计。
+- `page`（**v9**）：页码，从 1 开始，`ge=1`，0 或负数返回 422；越界页返回空 `items` 但 `total` 照给。
+- `total` / `page_size`：按当前筛选条件统计的总条数与每页条数（`limit` 默认 **10**，收敛到 1~200）。
 - **每次 `/v1/chat` 都写一条**（任何状态），失败不影响本次回答。
-- 只保留**最近 500 条**；`DELETE` 清空（`{"deleted": n}`）；`PATCH { "handled": true }` 标记已看过（`{"ok": true}`）。
+- 只保留**最近 500 条**；`DELETE` 清空（`{"deleted": n}`，不清 `total` 是前端的事）；`PATCH { "handled": true }` 标记已看过（`{"ok": true}`）。
 - **这里保存问题与回答原文**：这是「发现答不了的问题」的前提。因此：仅管理员可见、只存本地 `var/app.db`、
   有 500 条上限、可一键清空，登录页也明示了这件事。健康问题属于敏感个人信息，正式上线前需要补隐私告知与保留期限。
 
@@ -707,6 +714,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v8 | 2026-12-03 | **增量**：`meta.cypher`（生成式查询回显，≤500 字）；`/v1/admin/records` 增 `graph_path` 筛选与 `summary` 本页分布；会话消息（`GET /v1/conversations/{id}`）增 `graph_path` / `gate` / `cypher`，刷新后仍可回显 | 纯增量；`graph_path=drop` 这类非枚举值返回 422，避免拼错参数静默返回全量 |
 | v9 | 2026-12-03 | **增量**：`/v1/admin/records` 增 `page` 入参与 `total` / `page` / `page_size` 出参，管理端问答记录改为分页（每页 20 条，`limit` 默认值同步改为 20）；`page=0` 返回 422，越界页返回空列表但 `total` 照给 | 纯增量；不带 `page` 的老调用等价于第 1 页；不带 `limit` 的老调用从 50 条变 20 条（`/v1/admin/errors` 仍是 50） |
 | v10 | 2026-12-03 | **破坏性语义变更**：一个会话只有一种检索方式——`conversation.mode` 由首问锁定，带上 `conversation_id` 换 `mode` 提问返回 409 `conversation_mode_mismatch`。**增量**：会话列表与详情增 `mode`（老会话按首条消息现算，只加列不回填）；新增 `DELETE /v1/conversations` 清空本人全部会话 | 前端必须改：换模式提问时**不带** `conversation_id`。旧脚本若在同一会话里切模式会被 409 拒绝，这是有意的（原来那样写会让「这条会话是什么方式」失去意义） |
+| v11 | 2026-12-05 | **破坏性变更**：`/v1/admin/reindex`（POST/GET）下线，重建改由运维脚本执行。**增量**：新增 `/v1/admin/corpus` 与 `/v1/admin/documents`（列表 / 上传 / 删除，原始字节 + `X-Filename`，按 sha256 去重，20 MB 上限）；`/v1/admin/records` 的筛选从 `graph_path` 改为 `mode`（rag/graph/hybrid/agent），`limit` 默认 20 → 10，`summary` 改按状态与模式分桶、`gate_blocked` 只算真正被拦；异常日志新增级别语义（`warning` = 内容被拦） | 管理端前端需同步：重建卡片删除、记录页改按模式筛、新增文献页；`/v1/admin/reindex` 的调用方会拿到 404 |
 
 ---
 
