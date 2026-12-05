@@ -214,7 +214,7 @@
 | 8 | GET | `/v1/auth/me` | 当前会话 | 登录用户 | v2 已实现 |
 | 9 | GET | `/v1/admin/health` | 健康明细（浅检） | 管理员 | v2 已实现 |
 | 10 | POST | `/v1/admin/health/deep` | 深度检测（真实调用） | 管理员 | **v3 新增** |
-| 11 | GET/PATCH | `/v1/admin/config` | 运行配置 | 管理员 | v2 已实现；v3 缩到 6 项 1 可改 |
+| 11 | GET/PATCH | `/v1/admin/config` | 运行配置 | 管理员 | v2 已实现；v11 展示 10 项、可改 4 项（门槛下线） |
 | 12 | GET | `/v1/admin/errors` | 异常日志 | 管理员 | v2 已实现；v3 增请求号等字段 |
 | 13 | GET | `/v1/admin/records` | 问答记录 | 管理员 | **v3 新增** |
 | 14 | PATCH | `/v1/admin/records/{id}` | 标记已处理 | 管理员 | **v3 新增** |
@@ -546,12 +546,12 @@ v1 增加（可选，向后兼容）：
 
 - `source`：`env`（来自配置文件的生效值）或 `override`（在线改过，存 SQLite）。
 - **只有界面上看得见的项才可能被改**：可改白名单为 `hybrid_doc_top_k`、`agent_timeout_s`、`agent_max_steps`、
-  `retrieval_min_score`、`graph_recall_gate` 五项，且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。
+  `retrieval_min_score` 四项，且必须同时出现在展示列表里；`agent_max_tool_calls` 只在展示列表、不可改。
   这些值都在**每次请求时读取**，改完立即生效。
 - `retrieval_min_score` 是文献相似度阈值（0–1 的浮点，默认 0.55）：低于它的片段直接丢弃。
   它是**语料相关的绝对分**，换语料或换嵌入模型必须重测，见 `docs/09_RAG全流程.md` §3.3。
-- `graph_recall_gate` 是图谱资格门槛模式（整数）：`0` 关（旧行为）、`1` 影子（只记录不拦，默认）、`2` 开（拦截）。
-  语义见 `docs/08` §5.3；灰度期默认 `1`，看 `scripts/gate_report.py` 的统计再切 `2`。
+- **v11 起 `graph_recall_gate` 不再出现在配置表**：它只决定「生成与模板都没查到时说什么话」，
+  不拦截已生成的答案，放界面上会被读成「拦截开关」。值固定在配置文件默认 `1`（影子）。
 - `PATCH` 请求体 `{ "key": "...", "value": "..." }`；不可改 400 `setting_not_editable`，类型转换失败 400 `invalid_setting_value`。
 
 ### 4.10 `GET /v1/admin/errors` — 异常日志（管理员）
