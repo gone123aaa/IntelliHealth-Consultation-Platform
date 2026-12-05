@@ -499,4 +499,4 @@ python scripts\spot_check.py
 - `tests/test_retriever.py`：阈值过滤、向量路故障转 BM25、两路全挂、RRF（离线）。
 - `tests/test_chunker.py`：切块大小、重叠、碎片丢弃、块 ID 稳定性。
 - `tests/test_bm25_index.py`：分词、停用词、持久化与 reload。
-- 全量：`pytest -q -m "not integration"`，当前 `635 passed, 35 deselected`（2026-12-05）。
+- 全量：`pytest -q -m "not integration"`，当前 `637 passed, 35 deselected`（2026-12-05）。

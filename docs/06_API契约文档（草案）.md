@@ -42,9 +42,10 @@
 | `POST /v1/auth/login` | 无（凭账号密码换会话） |
 | `POST /v1/auth/logout`、`GET /v1/auth/me` | 是（未登录时 401，由前端跳到登录页） |
 | `POST /v1/chat` | **需登录**（HttpOnly Cookie 会话）；**管理员调用返回 403**（v3） |
-| `/v1/admin/health`、`/v1/admin/health/deep`、`/v1/admin/config`、`/v1/admin/errors`、`/v1/admin/records`、`/v1/admin/corpus`、`/v1/admin/documents` | **需管理员角色**，非管理员 403 |
+| `/v1/admin/health`、`/v1/admin/health/deep`、`/v1/admin/config`、`/v1/admin/errors`、`/v1/admin/records`、`/v1/admin/documents` | **需管理员角色**，非管理员 403 |
 
-> **v11 变更**：`/v1/admin/reindex`（POST/GET）**下线**（重建改由运维脚本执行）；新增 `/v1/admin/corpus`（语料快照）与 `/v1/admin/documents`（上传暂存区的列表 / 上传 / 删除）。
+> **v11 变更**：`/v1/admin/reindex`（POST/GET）**下线**（重建改由运维脚本执行，`/v1/admin/corpus` 也一并去掉）；
+> 新增 `/v1/admin/documents`（上传暂存区的列表 / 上传 / 删除）。
 
 会话是一个 `HttpOnly; SameSite=Lax` 的 Cookie（默认名 `xl_session`，8 小时有效）。前端拿不到令牌本身，
 请求自动携带；登出由服务端清除 Cookie。
@@ -206,8 +207,8 @@
 | 1 | GET | `/` | 服务元信息 | 无 | v0 已实现 |
 | 2 | GET | `/health` | 依赖健康检查（浅检） | 无 | v0 已实现 |
 | 3 | POST | `/v1/chat` | 问答（核心） | 登录用户 | v0/v1 实现；v2 加登录；v3 拒绝管理员；v4 恢复 `agent` |
-| 4 | GET | `/v1/admin/corpus` | 语料快照（篇数 / 页数 / 块数 / 上次构建） | 管理员 | **v11 新增** |
-| 5 | GET | `/v1/admin/documents` | 上传暂存区列表（另有 POST 上传 / DELETE 删除，见 §4.5） | 管理员 | **v11 新增** |
+| 4 | GET | `/v1/admin/documents` | 上传暂存区列表 | 管理员 | **v11 新增** |
+| 5 | POST/DELETE | `/v1/admin/documents[/{name}]` | 上传 / 删除暂存文件 | 管理员 | **v11 新增** |
 | 6 | POST | `/v1/auth/login` | 登录 | 无 | v2 已实现 |
 | 7 | POST | `/v1/auth/logout` | 退出 | 登录用户 | v2 已实现 |
 | 8 | GET | `/v1/auth/me` | 当前会话 | 登录用户 | v2 已实现 |
@@ -453,25 +454,7 @@ v1 增加（可选，向后兼容）：
 
 ---
 
-### 4.4 `GET /v1/admin/corpus` — 语料快照（v11 新增）
-
-```json
-{
-  "files": 25,
-  "pages": 200,
-  "chunks": 791,
-  "elapsed_s": 908.4,
-  "built_at": "2026-12-04T14:46:42",
-  "collection": "xinglin_chunks",
-  "available": true
-}
-```
-
-- 数据来自 `var/ingest_manifest.json`；读不到时 `available=false`，其余字段为 0 / 空串。
-- **重建接口已下线**（`POST/GET /v1/admin/reindex` 返回 404）：换语料或索引损坏时，由运维停服后跑
-  `python -m contexts.medical_qa.cli ingest` 再重启——Milvus Lite 单进程独占，服务在跑时脚本会撞锁。
-
-### 4.5 `/v1/admin/documents` — 上传暂存区（v11 新增）
+### 4.4 `/v1/admin/documents` — 上传暂存区（v11 新增）
 
 **GET**：列出 `data/uploads/` 里的 PDF，按修改时间倒序。
 
@@ -501,6 +484,8 @@ v1 增加（可选，向后兼容）：
 **DELETE `/v1/admin/documents/{name}`**：只接受文件名本身（拒绝路径成分），返回最新列表；文件不存在返回 404 `document_not_found`。
 
 > 只落盘、不入库：暂存区与语料目录分开，删除只动暂存区，不影响已入库内容。
+> **重建接口已下线**（`POST/GET /v1/admin/reindex` 返回 404）：换语料或索引损坏时，由运维停服后跑
+> `python -m contexts.medical_qa.cli ingest` 再重启——Milvus Lite 单进程独占，服务在跑时脚本会撞锁。
 
 ### 4.6 `POST /v1/auth/login` — 登录（v2 新增）
 
@@ -714,7 +699,7 @@ POST /v1/conversations {"title": "高血压用药"}
 | v8 | 2026-12-03 | **增量**：`meta.cypher`（生成式查询回显，≤500 字）；`/v1/admin/records` 增 `graph_path` 筛选与 `summary` 本页分布；会话消息（`GET /v1/conversations/{id}`）增 `graph_path` / `gate` / `cypher`，刷新后仍可回显 | 纯增量；`graph_path=drop` 这类非枚举值返回 422，避免拼错参数静默返回全量 |
 | v9 | 2026-12-03 | **增量**：`/v1/admin/records` 增 `page` 入参与 `total` / `page` / `page_size` 出参，管理端问答记录改为分页（每页 20 条，`limit` 默认值同步改为 20）；`page=0` 返回 422，越界页返回空列表但 `total` 照给 | 纯增量；不带 `page` 的老调用等价于第 1 页；不带 `limit` 的老调用从 50 条变 20 条（`/v1/admin/errors` 仍是 50） |
 | v10 | 2026-12-03 | **破坏性语义变更**：一个会话只有一种检索方式——`conversation.mode` 由首问锁定，带上 `conversation_id` 换 `mode` 提问返回 409 `conversation_mode_mismatch`。**增量**：会话列表与详情增 `mode`（老会话按首条消息现算，只加列不回填）；新增 `DELETE /v1/conversations` 清空本人全部会话 | 前端必须改：换模式提问时**不带** `conversation_id`。旧脚本若在同一会话里切模式会被 409 拒绝，这是有意的（原来那样写会让「这条会话是什么方式」失去意义） |
-| v11 | 2026-12-05 | **破坏性变更**：`/v1/admin/reindex`（POST/GET）下线，重建改由运维脚本执行。**增量**：新增 `/v1/admin/corpus` 与 `/v1/admin/documents`（列表 / 上传 / 删除，原始字节 + `X-Filename`，按 sha256 去重，20 MB 上限）；`/v1/admin/records` 的筛选从 `graph_path` 改为 `mode`（rag/graph/hybrid/agent），`limit` 默认 20 → 10，`summary` 改按状态与模式分桶、`gate_blocked` 只算真正被拦；异常日志新增级别语义（`warning` = 内容被拦） | 管理端前端需同步：重建卡片删除、记录页改按模式筛、新增文献页；`/v1/admin/reindex` 的调用方会拿到 404 |
+| v11 | 2026-12-05 | **破坏性变更**：`/v1/admin/reindex`（POST/GET）下线，重建改由运维脚本执行。**增量**：新增 `/v1/admin/documents`（列表 / 上传 / 删除，原始字节 + `X-Filename`，按 sha256 去重，20 MB 上限）；`/v1/admin/records` 的筛选从 `graph_path` 改为 `mode`（rag/graph/hybrid/agent），`limit` 默认 20 → 10，`summary` 改按状态与模式分桶、`gate_blocked` 只算真正被拦；异常日志新增级别语义（`warning` = 内容被拦）。**行为修正**：生成结果在链接不到实体时，会用语句里的实体名做一次自锚定，锚定成功不再加「仅供参考」 | 管理端前端需同步：重建卡片删除、记录页改按模式筛、新增文献页；`/v1/admin/reindex` 的调用方会拿到 404 |
 
 ---
 
