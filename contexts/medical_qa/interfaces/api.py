@@ -667,7 +667,6 @@ def create_app(container: Container | None = None) -> FastAPI:
         "agent_max_tool_calls",
         "retrieval_min_score",
         "graph_topk",
-        "graph_recall_gate",
         "final_topk",
         "auto_strategy",
         "llm_model",

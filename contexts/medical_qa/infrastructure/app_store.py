@@ -114,8 +114,6 @@ EDITABLE_SETTINGS: dict[str, type] = {
     "agent_max_steps": int,
     "hybrid_doc_top_k": int,
     "retrieval_min_score": float,
-    # 图谱资格门槛：0 关 / 1 影子 / 2 开。灰度期允许在线切换。
-    "graph_recall_gate": int,
 }
 
 

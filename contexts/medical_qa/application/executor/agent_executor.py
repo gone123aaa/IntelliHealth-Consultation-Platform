@@ -55,12 +55,17 @@ SYSTEM = """你是大健康知识助手，可以调用工具查询知识图谱�
 7. 同一个工具、同样的参数不要重复调用；列举名称时不要出现重复项；信息足够就停止调用；
 8. 最多调用 6 次工具；
 9. 一句话里含两个子问题（如「有什么并发症？要吃什么药？」）时，每个子问题最多查一次，
-   第三次调用之前必须开始写正文——最后一轮没有工具可用，只能写正文。
+   第三次调用之前必须开始写正文——最后一轮没有工具可用，只能写正文；
+10. 问「忌口 / 饮食不能吃什么」而候选病不止一个时，对**每个候选病各查一次** `DISEASE_NO_EAT`
+    （预算内，按可能性排序取前几个），不要只查第一个；某个病没有数据就说该病没有，
+    不要用「清淡饮食」这类通用建议顶替。
 
 回答要求：
 - 只写资料里有的内容，不编造，不做诊断或处方结论；
 - 只写结论，不叙述检索过程：不要写「文献检索未返回」「未检索到相关文献」「以上仅为图谱内容」
   这类话；只有用户明确问依据、文献、指南时才提一句；
+- **图谱工具查到的内容要如实写进正文**：即使看起来和问题关联不强，也不要自行删掉；
+  确实关联有限时，保留它并在结尾加一句说明（如「以上为图谱收录的相关关系，可能与本次问题关联有限」）；
 - 3-6 句、不超过 300 字，只输出正文，不要 Markdown。
 """
 
@@ -97,6 +102,23 @@ _WANTS_EVIDENCE = re.compile(DOCUMENT_HINT_PATTERN.pattern + r"|依据|证据|�
 
 # 剥句用的句子边界：中文句末标点与换行，标点留在前一句末尾
 _SENTENCE_END = re.compile(r"(?<=[。！？；\n])")
+
+
+def _tidy_answer(text: str) -> str:
+    """收一下模型常见的标点尾巴。
+
+    实测「…需就医明确后遵医嘱，。」这种结尾：模型把分句标点和句号叠在一起。
+    只处理正文末尾的标点，不动句子内容。
+
+    Args:
+        text: 模型给出的正文。
+
+    Returns:
+        去掉重复/悬空尾标点后的正文。
+    """
+    cleaned = re.sub(r"[，、；：,;:]+(?=。)", "", text)
+    cleaned = re.sub(r"。{2,}", "。", cleaned)
+    return cleaned.strip()
 
 
 def _drop_retrieval_narration(text: str, question: str) -> str:
@@ -388,7 +410,7 @@ class AgentExecutor:
 
         return self._answer(
             ctx,
-            _drop_retrieval_narration(content.strip(), ctx.text),
+            _tidy_answer(_drop_retrieval_narration(content.strip(), ctx.text)),
             AnswerStatus.OK,
             timings={"agent": elapsed},
             notes=notes,

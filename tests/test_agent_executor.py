@@ -472,3 +472,11 @@ def test_agent_answer_drops_retrieval_narration():
     assert answer.status is AnswerStatus.OK
     assert "文献检索未返回" not in answer.text
     assert "氯霉素片" in answer.text
+
+
+def test_answer_trailing_punctuation_is_tidied():
+    """模型常把分句标点和句号叠在一起：「…遵医嘱，。」"""
+    turn = ToolTurn(content="建议就医明确后遵医嘱，。")
+    answer = make_executor([turn]).run(ctx("高血压有什么症状"))
+    assert answer.text.endswith("。")
+    assert "，。" not in answer.text

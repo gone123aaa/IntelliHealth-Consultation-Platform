@@ -276,7 +276,9 @@ def test_admin_health_and_config():
     # 工具模式恢复后，它的三个旋钮回到配置表；max_tool_calls 仍只读
     assert {"agent_timeout_s", "agent_max_steps", "agent_max_tool_calls"} <= keys
     editable = {item["key"] for item in body["items"] if item["editable"]}
-    assert editable == {"agent_timeout_s", "agent_max_steps", "hybrid_doc_top_k", "retrieval_min_score", "graph_recall_gate"}
+    assert editable == {"agent_timeout_s", "agent_max_steps", "hybrid_doc_top_k", "retrieval_min_score"}
+    # 2026-12-05：资格门槛从管理端下线——它不是"拦不拦"的开关，留着只会误读
+    assert "graph_recall_gate" not in keys
     assert make_client(as_role="admin").get("/v1/admin/health").status_code == 200
 
 

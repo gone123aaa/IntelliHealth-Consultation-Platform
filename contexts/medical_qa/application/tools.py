@@ -294,7 +294,10 @@ class ToolBox:
                     note="entity_not_found",
                 )
             return ToolOutcome(
-                text=f"图谱中没有「{entity_name}」的{raw_intent}数据。",
+                text=(
+                    f"图谱中没有「{entity_name}」的{raw_intent}数据。"
+                    "如果是多个候选病，可换下一个候选再查。"
+                ),
                 ok=True,
                 note="empty",
             )
