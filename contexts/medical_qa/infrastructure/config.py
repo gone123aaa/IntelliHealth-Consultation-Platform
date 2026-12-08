@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
     llm_max_tokens: int = 512
     llm_temperature: float = 0.1
+    # rag 生成温度。护栏判定用 0、生成用 0.2 时，同一句会「这次被拦、下次放行」；
+    # 2026-12-05 的 A/B（14 题各跑一遍）两边都是 14/14、零拦截，看不出差异，
+    # 但 0 至少让「同一句两次」可复现，所以默认取 0。
+    rag_temperature: float = 0.0
 
     # --- Neo4j 知识图谱 ---
     neo4j_uri: str = "neo4j://127.0.0.1:7687"

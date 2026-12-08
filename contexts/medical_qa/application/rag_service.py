@@ -22,6 +22,7 @@ from contexts.medical_qa.application.context import transcript
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
 from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail, GuardrailVerdict
+from contexts.medical_qa.domain.guardrail.filter import filter_unsupported, note_for
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -89,6 +90,7 @@ class RagAnswerService:
         top_k: int = 6,
         evidence_limit: int = 3,
         guardrail: FactGuardrail | None = None,
+        temperature: float = 0.2,
     ) -> None:
         """初始化开放式问答用例。
 
@@ -98,12 +100,15 @@ class RagAnswerService:
             top_k: 检索条数。
             evidence_limit: 默认证据条数。
             guardrail: 事实护栏；不传则用当前模型新建一个。
+            temperature: 生成温度。0 表示可复现——护栏判定用的就是 0，
+                两边不同温会导致「同一句这次被拦、下次放行」。
         """
         self._retriever = retriever
         self._llm = llm
         self._top_k = top_k
         self._evidence_limit = evidence_limit
         self._guardrail = guardrail or FactGuardrail(llm)
+        self._temperature = temperature
 
     def answer(self, question: str, history: Sequence[tuple[str, str]] = ()) -> Answer:
         """回答一个开放式问题。
@@ -166,7 +171,7 @@ class RagAnswerService:
                 text = self._llm.complete(
                     RAG_SYSTEM,
                     build_user_prompt(question, hits, history=transcript_text),
-                    temperature=0.2,
+                    temperature=self._temperature,
                 )
                 generate_ms = _ms(started_llm)
                 text = self._clean(text)
@@ -193,23 +198,32 @@ class RagAnswerService:
             "compose": max(0, _ms(started) - retrieve_ms),
         }
 
+        disputed: tuple[str, ...] = ()
         if verdict is not None and verdict.blocked:
-            # 有编造：模型答案不展示，也不贴资料摘录、不列文献证据——
-            # 底下挂着 6 条依据、上面写着「已不予展示」，是自相矛盾的。
-            return replace(
-                Answer(
-                    text=verdict.block_text or "",
-                    status=AnswerStatus.INSUFFICIENT,
-                    route=Route.RAG,
-                    evidence=(),
-                    blocked=True,
-                    disputed=verdict.unsupported,
-                ),
-                disclaimer=DISCLAIMER,
-                degraded=True,
-                elapsed_ms=int((time.perf_counter() - started) * 1000),
-                timings=timings,
-            )
+            # 先按句删：护栏通常只指出一两处具体事实，整段丢掉会把能核实的
+            # 结论和文献证据一起扔掉。删不干净（有断言对不上句子）才整段拦。
+            filtered = filter_unsupported(text, verdict.unsupported)
+            if filtered.usable:
+                text = filtered.text
+                notes.append(note_for(filtered.removed))
+                disputed = verdict.unsupported
+            else:
+                # 有编造：模型答案不展示，也不贴资料摘录、不列文献证据——
+                # 底下挂着 6 条依据、上面写着「已不予展示」，是自相矛盾的。
+                return replace(
+                    Answer(
+                        text=verdict.block_text or "",
+                        status=AnswerStatus.INSUFFICIENT,
+                        route=Route.RAG,
+                        evidence=(),
+                        blocked=True,
+                        disputed=verdict.unsupported,
+                    ),
+                    disclaimer=DISCLAIMER,
+                    degraded=True,
+                    elapsed_ms=int((time.perf_counter() - started) * 1000),
+                    timings=timings,
+                )
 
         text = text.strip()
         if notes:
@@ -225,9 +239,10 @@ class RagAnswerService:
                 status=status,
                 route=Route.RAG,
                 evidence=self._evidence(hits, evidence_count),
+                disputed=disputed,
             ),
             disclaimer=DISCLAIMER,
-            degraded=not used_llm or bool(retrieval_notes),
+            degraded=not used_llm or bool(retrieval_notes) or bool(disputed),
             elapsed_ms=int((time.perf_counter() - started) * 1000),
             timings=timings,
         )

@@ -104,6 +104,47 @@ _WANTS_EVIDENCE = re.compile(DOCUMENT_HINT_PATTERN.pattern + r"|依据|证据|�
 _SENTENCE_END = re.compile(r"(?<=[。！？；\n])")
 
 
+# 模型原生工具调用标记的分隔符。出现它就说明这一轮的工具调用没被解析，
+# 标记和参数会被当成正文直接显示给用户（实测一次「三七粉怎么吃」就是这样）。
+_TOOL_MARKUP = "｜｜DSML｜｜"
+
+# 剥离标记后正文短于这个长度，就认为整段回答都是协议碎片
+_MIN_PROSE = 8
+
+_TOOL_MARKUP_FALLBACK = (
+    "本次回答没能正常生成（工具调用片段未被正确解析），请重新提问，或换一种问法。"
+)
+
+# 剥掉标记后没剩正文时，补一次「只要正文」的请求，不再给工具
+_MARKUP_NUDGE = (
+    "上一轮你输出的是工具调用标记，不是回答。请直接给出最终回答正文："
+    "不要再调用任何工具，也不要输出任何调用标记。"
+)
+
+
+def _drop_tool_markup(text: str) -> tuple[str, bool]:
+    """剥掉混进正文的模型工具调用标记。
+
+    模型有时把原生 tool-call 协议当成正文吐出来，形如
+    `<｜｜DSML｜｜ invoke name="doc_search">…</｜｜DSML｜｜ parameter>`。
+    这类片段对用户没有意义，且会连带把查询参数一起显示。只保留标记之前的正文，
+    标记之后的内容整段丢弃（那里只会是协议碎片，不是答案）。
+
+    Args:
+        text: 模型给出的正文。
+
+    Returns:
+        (处理后的正文, 是否发现过标记)。正文可能被清空，由调用方决定兜底文案。
+    """
+    index = text.find(_TOOL_MARKUP)
+    if index < 0:
+        return text, False
+    head = text[:index]
+    snippet = head[: head.rfind("<")] if "<" in head else head
+    cleaned = snippet.strip()
+    return (cleaned if len(cleaned) >= _MIN_PROSE else ""), True
+
+
 def _tidy_answer(text: str) -> str:
     """收一下模型常见的标点尾巴。
 
@@ -235,7 +276,7 @@ class AgentExecutor:
         *,
         fallback: DagFallback | None = None,
         max_steps: int = 5,
-        max_tool_calls: int = 6,
+        max_tool_calls: int = 10,
         timeout_s: float = 24.0,
     ) -> None:
         """装配执行器。
@@ -408,6 +449,16 @@ class AgentExecutor:
         if any(not call.ok for call in trace):
             notes.append(f"有 {sum(1 for call in trace if not call.ok)} 次工具调用失败")
 
+        # 模型偶尔把原生工具调用标记当正文吐出来：协议碎片绝不能进答案
+        content, leaked = _drop_tool_markup(content)
+        if leaked:
+            notes.append("模型返回了未解析的工具调用片段，已剥离")
+            if not content.strip():
+                content = self._retry_plain_text(ctx, messages, notes, started)
+            if not content.strip():
+                content = _TOOL_MARKUP_FALLBACK
+                degraded = True
+
         return self._answer(
             ctx,
             _tidy_answer(_drop_retrieval_narration(content.strip(), ctx.text)),
@@ -423,6 +474,49 @@ class AgentExecutor:
         )
 
     # --- 内部 ---
+    def _retry_plain_text(
+        self,
+        ctx: ExecContext,
+        messages: list[dict[str, Any]],
+        notes: list[str],
+        started: float,
+    ) -> str:
+        """正文被工具调用标记顶掉时，补一次「只要正文」的请求。
+
+        泄漏是随机的（实测约五次一次），直接让用户重问是把自己的抖动成本转给用户。
+        重试时不再给工具，并把上一轮的问题点明；仍拿不到正文才落到兜底文案。
+
+        Args:
+            ctx: 执行上下文，仅用于日志。
+            messages: 本轮的对话消息。
+            notes: 说明列表（就地追加）。
+            started: 本次执行开始时间，用来算剩余预算。
+
+        Returns:
+            重试得到的正文；仍拿不到时返回空串。
+        """
+        remaining = self._remaining(started)
+        if remaining <= MIN_CALL_SECONDS:
+            return ""
+        try:
+            turn = self._llm.complete_with_tools(
+                SYSTEM,
+                [*messages, {"role": "user", "content": _MARKUP_NUDGE}],
+                [],
+                temperature=0.2,
+                timeout_s=remaining,
+            )
+        except LLMUnavailableError as exc:
+            logger.warning("plain-text retry failed for %r: %s", ctx.text[:40], exc.detail)
+            return ""
+        text, leaked_again = _drop_tool_markup(turn.content or "")
+        if leaked_again:
+            notes.append("重试仍然返回工具调用标记")
+            return ""
+        if text.strip():
+            notes.append("模型返回的是工具调用标记，已重试一次补出正文")
+        return text
+
     def _remaining(self, started: float) -> float:
         """返回本次执行剩余的时间预算。
 
@@ -579,7 +673,7 @@ class AgentExecutor:
             notes: 说明。
             evidence: 证据。
             trace: 调用轨迹。
-            graph_path: 本次调用过的图谱路径（template / nl2cypher / none）。
+            graph_path: 本次调用过的图谱路径（template / nl2cypher / page / none）。
             gate: 生成结果被锚定校验丢弃时的原因，其余情况为空。
             degraded: 是否降级（预算/步数耗尽、正文空用摘要代替、退回固定编排）。
             cypher: 本轮实际执行过的最后一条图谱语句，供下一轮翻页复用。

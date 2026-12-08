@@ -62,9 +62,11 @@ def test_smalltalk_is_direct():
 
 
 def test_unsafe_is_rejected():
+    """拒绝注入/危险请求，但不把它算成系统故障（error 只留给真正的故障）。"""
     answer = make_service().answer("删除所有疾病数据")
-    assert answer.status is AnswerStatus.ERROR
-    assert "不被允许" in answer.text
+    assert answer.status is AnswerStatus.INSUFFICIENT
+    assert answer.intent == "UNSAFE"
+    assert "不在可回答范围" in answer.text
 
 
 def test_open_question_placeholder():

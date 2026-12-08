@@ -28,6 +28,7 @@ from contexts.medical_qa.domain.graph.cypher import build_query
 from contexts.medical_qa.domain.graph.formatter import format_answer
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
 from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail
+from contexts.medical_qa.domain.guardrail.filter import filter_unsupported, note_for
 from contexts.medical_qa.domain.intent.classifier import Classification
 from contexts.medical_qa.domain.intent.taxonomy import SPECS, Intent
 from contexts.medical_qa.domain.model import (
@@ -75,6 +76,7 @@ class AgentState(TypedDict, total=False):
         answer_text: 综合后的回答正文。
         compose_degraded: 综合阶段是否降级（模型未参与，正文是原始片段拼接）。
         compose_blocked: 综合结果是否被事实护栏拦下（文献部分不予展示）。
+        compose_partial: 综合结果按句过滤过（隐藏了部分无依据内容，正文其余部分可用）。
     """
 
     question: str
@@ -87,6 +89,7 @@ class AgentState(TypedDict, total=False):
     answer_text: str
     compose_degraded: bool
     compose_blocked: bool
+    compose_partial: bool
 
 
 class MultiHopAgent:
@@ -235,12 +238,19 @@ class MultiHopAgent:
             state: 当前状态。
 
         Returns:
-            更新后的状态（answer_text / compose_degraded）。
+            更新后的状态（answer_text / compose_degraded / compose_blocked / compose_partial）。
         """
         facts = state.get("facts") or []
         documents = state.get("documents") or []
-        text, degraded, blocked = self._compose(state["question"], facts, documents)
-        return {"answer_text": text, "compose_degraded": degraded, "compose_blocked": blocked}
+        text, degraded, blocked, partial = self._compose(
+            state["question"], facts, documents
+        )
+        return {
+            "answer_text": text,
+            "compose_degraded": degraded,
+            "compose_blocked": blocked,
+            "compose_partial": partial,
+        }
 
     # --- 对外 ---
     def answer(self, question: Question, classification: Classification) -> Answer:
@@ -289,6 +299,7 @@ class MultiHopAgent:
         text = (final.get("answer_text") or "").strip()
         compose_degraded = bool(final.get("compose_degraded"))
         compose_blocked = bool(final.get("compose_blocked"))
+        compose_partial = bool(final.get("compose_partial"))
         # 模型没参与的「答案」只是片段拼接：状态必须是 degraded，不能报 ok
         status = AnswerStatus.OK if text else AnswerStatus.INSUFFICIENT
         if text and compose_degraded:
@@ -331,6 +342,7 @@ class MultiHopAgent:
                 route=Route.AGENT,
                 evidence=tuple(evidence),
                 degraded=compose_degraded
+                or compose_partial
                 or not (self._llm and getattr(self._llm, "available", False)),
                 blocked=compose_blocked,
             ),
@@ -385,7 +397,7 @@ class MultiHopAgent:
 
     def _compose(
         self, question: str, facts: list[dict], documents: list[DocumentHit]
-    ) -> tuple[str, bool, bool]:
+    ) -> tuple[str, bool, bool, bool]:
         """把事实与文献拼成提示词并调用 LLM 综合。
 
         Args:
@@ -394,8 +406,9 @@ class MultiHopAgent:
             documents: 文献召回结果。
 
         Returns:
-            `(正文, 是否降级, 是否被护栏拦截)`；模型不可用或调用失败时正文是原始片段
-            拼接，降级为 True。被拦截时只上图谱事实（有的话），文献部分不予展示。
+            `(正文, 是否降级, 是否被护栏拦截, 是否按句过滤)`；模型不可用或调用失败时
+            正文是原始片段拼接，降级为 True。被拦截时只上图谱事实（有的话），文献部分
+            不予展示；按句过滤成功时正文保留可核实部分，仅标记 compose_partial。
         """
         fact_lines = "\n".join(f"- {fact['text']}" for fact in facts)
         doc_lines = "\n".join(
@@ -407,6 +420,7 @@ class MultiHopAgent:
                 "现有资料中没有找到与该问题直接相关的内容。"
                 "本平台的资料是中文医学期刊文献（临床研究、指南解读与基础实验研究），"
                 "不含药品说明书、中药方剂与药典资料。",
+                False,
                 False,
                 False,
             )
@@ -430,7 +444,7 @@ class MultiHopAgent:
 
         if degraded:
             # 正文是原文片段拼接，没有「模型编造」的可能，不再花一次调用去核它
-            return text, True, False
+            return text, True, False, False
 
         # 统一清洗越界引用并核查依据
         check = sanitize_citations(text, len(documents))
@@ -449,21 +463,34 @@ class MultiHopAgent:
             notes.append("本次未能完成回答依据核对，请谨慎参考。")
             if notes:
                 text = f"{text}\n\n（{'；'.join(notes)}）"
-            return text, degraded, False
+            return text, degraded, False, False
         if report.blocked:
+            # 先按句删：只隐藏没依据的句子，保留同一段里能核实的内容。
+            # 删除不干净（有断言对不上句子）时退回整段放弃，避免漏出未核实内容。
+            filtered = filter_unsupported(text, report.unsupported)
+            if filtered.usable:
+                notes.append(note_for(filtered.removed))
+                return f"{filtered.text}\n\n（{'；'.join(notes)}）", False, False, True
             # 有编造：模型答案不展示。图谱事实是结构化数据、有出处，仍然给。
             if fact_lines:
-                return (
-                    f"{fact_lines}\n\n（文献部分有 {len(report.unsupported)} 处内容无法在资料中核实，未予展示。）",
-                    True,
-                    True,
+                # bare-false（没列原句）时不能说「有 0 处」，改成不带数字的说法
+                reason = (
+                    f"文献部分有 {len(report.unsupported)} 处内容无法在资料中核实，未予展示。"
+                    if report.unsupported
+                    else "文献部分未通过依据核对，未予展示。"
                 )
-            return report.block_text or "", True, True
+                return (
+                    f"{fact_lines}\n\n（{reason}）",
+                    True,
+                    True,
+                    False,
+                )
+            return report.block_text or "", True, True, False
         if report.failed_to_check and report.failure_note:
             notes.append(report.failure_note)
         if notes:
             text = f"{text}\n\n（{'；'.join(notes)}）"
-        return text, degraded, False
+        return text, degraded, False, False
 
     @staticmethod
     def _fallback_text(fact_lines: str, doc_lines: str) -> str:

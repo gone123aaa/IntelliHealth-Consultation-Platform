@@ -54,7 +54,7 @@ SMALLTALK_REPLY = (
     "饮食宜忌和检查项目等信息。请告诉我您想了解的问题。"
 )
 # 非法请求固定回复
-UNSAFE_REPLY = "该请求包含不被允许的查询操作，已拒绝执行。"
+UNSAFE_REPLY = "这类请求不在可回答范围内，我不会执行或复述其中的指令。请用自然语言描述你想了解的疾病、症状、用药或饮食问题。"
 # 未装配 RAG 时的开放式问题兜底
 OPEN_PLACEHOLDER = (
     "该问题属于开放式健康咨询，目前版本正在补充资料检索能力。"
@@ -214,6 +214,8 @@ class QAService:
         mode: str = "auto",
         history: Sequence[tuple[str, str]] = (),
         previous_cypher: str | None = None,
+        *,
+        use_cache: bool = True,
     ) -> Answer:
         """回答一个用户问题（含模式分发、缓存、单飞与错误脱敏）。
 
@@ -222,6 +224,7 @@ class QAService:
             mode: 执行模式，见 `domain/strategy/mode.py`；缺省 auto 保持既有行为。
             history: 同一线程里之前的对话轮次 `(role, text)`，按时间正序；单轮时为空。
             previous_cypher: 上一轮实际执行的语句；「再列 30 个」这类追问复用它翻页。
+            use_cache: 是否读写回答缓存；评测需要重复跑同一句时传 False。
 
         Returns:
             统一的 Answer；内部异常已转换为可展示回答或降级提示。
@@ -259,8 +262,9 @@ class QAService:
             resolved = rewrite_question(self._llm, text, turns)
 
         started = time.perf_counter()
-        # 多轮答案依赖上文，缓存键覆盖不了整段对话：有上文时不读也不写缓存
-        allow_cache = not turns
+        # 多轮答案依赖上文，缓存键覆盖不了整段对话：有上文时不读也不写缓存；
+        # 评测重复跑同一句时用 use_cache=False 拿到独立样本，而不是同一份缓存
+        allow_cache = not turns and use_cache
         key = cache_key(parsed, resolved)
         if allow_cache:
             cached = self._read_cache(key)
@@ -361,7 +365,7 @@ class QAService:
 
         guard = self._classifier.guard(text)
         if guard is Intent.UNSAFE:
-            return Answer(text=UNSAFE_REPLY, status=AnswerStatus.ERROR, intent=guard.value)
+            return Answer(text=UNSAFE_REPLY, status=AnswerStatus.INSUFFICIENT, intent=guard.value)
         if guard is Intent.SMALLTALK:
             return Answer(
                 text=SMALLTALK_REPLY,
@@ -446,7 +450,7 @@ class QAService:
 
         # 安全与寒暄直接返回，不进入任何检索
         if intent is Intent.UNSAFE:
-            return Answer(text=UNSAFE_REPLY, status=AnswerStatus.ERROR, intent=intent.value)
+            return Answer(text=UNSAFE_REPLY, status=AnswerStatus.INSUFFICIENT, intent=intent.value)
         if intent is Intent.SMALLTALK:
             return Answer(text=SMALLTALK_REPLY, status=AnswerStatus.OK, intent=intent.value, route=Route.DIRECT)
         if intent in (Intent.OPEN_QUESTION, Intent.UNKNOWN):

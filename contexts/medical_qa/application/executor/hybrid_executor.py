@@ -26,6 +26,7 @@ from contexts.medical_qa.application.executor.graph_executor import GraphSegment
 from contexts.medical_qa.domain.errors import DomainError
 from contexts.medical_qa.domain.guardrail.boundary import DISCLAIMER
 from contexts.medical_qa.domain.guardrail.fact_guardrail import FactGuardrail, GuardrailVerdict
+from contexts.medical_qa.domain.guardrail.filter import filter_unsupported, note_for
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
@@ -174,6 +175,8 @@ class HybridExecutor:
 
         evidence = list(segment.evidence if facts else ())
         used_llm = False
+        disputed: tuple[str, ...] = ()
+        partially_filtered = False
 
         if not hits:
             text = facts
@@ -189,31 +192,43 @@ class HybridExecutor:
                 notes.append("回答生成组件不可用，以上为资料原文摘录")
 
             if verdict is not None and verdict.blocked:
-                # 文献段有编造：文献部分不展示，也不再列文献证据（那批文献支撑的答案已被打回）。
-                # 图谱事实是结构化数据、有出处，仍然给。
-                if facts:
+                # 先按句删：文献段通常只有一两句没依据，整段丢掉会把可核实的
+                # 结论一起扔掉，也会连带丢掉文献证据。删不干净才整段放弃。
+                filtered = filter_unsupported(text, verdict.unsupported)
+                if filtered.usable:
+                    text = filtered.text
+                    notes.append(note_for(filtered.removed))
+                    disputed = verdict.unsupported
+                    partially_filtered = True
+                elif facts:
+                    # 删不干净时退回原策略：文献部分不展示，也不再列文献证据。
+                    # 图谱事实是结构化数据、有出处，仍然给。
+                    # bare-false（没列原句）时不能说「有 0 处」，改成不带数字的说法
                     notes.append(
                         f"文献部分有 {len(verdict.unsupported)} 处内容无法在资料中核实，未予展示。"
+                        if verdict.unsupported
+                        else "文献部分未通过依据核对，未予展示。"
                     )
                     text = facts
                     status = AnswerStatus.DEGRADED
                 else:
                     text = verdict.block_text or ""
                     status = AnswerStatus.INSUFFICIENT
-                return self._answer(
-                    ctx,
-                    text,
-                    status,
-                    route=Route.RAG,
-                    timings=timings,
-                    notes=notes,
-                    evidence=tuple(evidence),
-                    degraded=True,
-                    intent=segment.intent,
-                    blocked=True,
-                    disputed=verdict.unsupported,
-                    cypher=segment.cypher,
-                )
+                if not partially_filtered:
+                    return self._answer(
+                        ctx,
+                        text,
+                        status,
+                        route=Route.RAG,
+                        timings=timings,
+                        notes=notes,
+                        evidence=tuple(evidence),
+                        degraded=True,
+                        intent=segment.intent,
+                        blocked=True,
+                        disputed=verdict.unsupported,
+                        cypher=segment.cypher,
+                    )
 
             cited = cited_indices(text, len(hits))
             count = min(max(self._evidence_limit, max(cited, default=0)), len(hits))
@@ -227,8 +242,15 @@ class HybridExecutor:
             timings=timings,
             notes=notes,
             evidence=tuple(evidence),
-            degraded=segment.failed or retrieval.degraded or not used_llm or not facts,
+            degraded=(
+                segment.failed
+                or retrieval.degraded
+                or not used_llm
+                or not facts
+                or partially_filtered
+            ),
             intent=segment.intent,
+            disputed=disputed,
             cypher=segment.cypher,
         )
 

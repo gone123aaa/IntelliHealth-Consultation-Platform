@@ -549,6 +549,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             payload.mode,
             history=history,
             previous_cypher=_last_cypher(store, conversation["id"], payload.mode),
+            use_cache=not payload.fresh,
         )
         request_id = getattr(request.state, "request_id", None)
         # 问答记录用于发现「答不了」的问题：任何状态都要留档，且不能影响本次响应
@@ -572,11 +573,13 @@ def create_app(container: Container | None = None) -> FastAPI:
         except Exception:
             logger.warning("failed to record qa", exc_info=True)
         # 只记录「机器故障导致的失败」，不记录依据不足（那是正常的业务结论）。
-        # 护栏拦下的内容（UNSAFE）记 warning：它不是系统故障，但属于安全信号，要留痕。
-        if answer.status is AnswerStatus.ERROR:
+        # 护栏拦下的内容（UNSAFE）不是故障，但属于安全信号，必须留痕——
+        # 所以它单独走一个条件：从 2026-12-05 起 UNSAFE 的状态是 insufficient，不再算 error。
+        blocked = answer.intent == "UNSAFE"
+        if answer.status is AnswerStatus.ERROR or blocked:
             code = answer.intent or "answer_error"
             store.record_error(
-                level="warning" if code == "UNSAFE" else "error",
+                level="warning" if blocked else "error",
                 code=code,
                 message=answer.text[:120],
                 path="/v1/chat",
@@ -658,7 +661,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             resolved_question=answer.resolved_text,
         )
 
-    # 管理端展示的配置项：只读的是运行参数，可写的是白名单里的两项。
+    # 管理端展示的配置项：只读的是运行参数，可写的是 EDITABLE_SETTINGS 里的四项。
     # 任何密钥（API key、数据库口令、JWT secret）都不出现在这里。
     DISPLAY_SETTINGS = (
         "agent_timeout_s",

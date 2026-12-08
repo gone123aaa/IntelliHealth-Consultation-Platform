@@ -138,7 +138,7 @@ class RecallResult:
         status: 本段自身的结论状态。
         intent: 主意图值。
         failed: 图谱不可用（hybrid 据此决定是否退单路）。
-        path: 本段走的路（template / nl2cypher / none），写入 meta 供统计。
+        path: 本段走的路（template / nl2cypher / page / none），写入 meta 供统计。
         gate: 资格判定结果（允许原因、拦截原因或 shadow: 前缀），被拦时非空。
         empty: 查询本身没取到任何行（单发入口用它给调用方不同的文案）。
         cypher: 实际执行的生成式查询（截断 500 字），供前端折叠回显。
@@ -1050,7 +1050,7 @@ class GraphRecall:
         这里把语句里的实体名反过来查图谱：它确实存在、且结果沿一跳连得回去，
         就说明模型自己给出了锚点——不必因为链接器没认出而来一句「仅供参考」。
 
-        只认语句里出现的中文名，最多试 3 个；查不到就是没有，不猜。
+        只认语句里出现的中文名，最多试 5 个；查不到就是没有，不猜。
 
         Args:
             query: 实际执行的生成式查询。

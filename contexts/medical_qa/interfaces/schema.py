@@ -194,6 +194,7 @@ class ChatRequest(BaseModel):
         question: 自然语言健康问题，1~500 字符。
         mode: 执行模式，缺省 auto 表示由服务端按意图自动路由。
         conversation_id: 会话 id；不传则新建一个会话（兼容旧的单轮调用）。
+        fresh: 是否跳过回答缓存；评测重复跑同一句时用，正常前端调用不传。
     """
 
     question: str = Field(min_length=1, max_length=500, description="自然语言健康问题")
@@ -202,6 +203,7 @@ class ChatRequest(BaseModel):
         description="执行模式：auto 自动路由 / rag 文献 / graph 图谱 / hybrid 双路 / agent 工具调用",
     )
     conversation_id: str | None = Field(default=None, max_length=16, description="会话 id")
+    fresh: bool = Field(default=False, description="跳过回答缓存，强制重新生成（评测用）")
 
 
 class EvidenceItem(BaseModel):
@@ -253,7 +255,7 @@ class ChatMeta(BaseModel):
         cached: 是否命中缓存。
         elapsed_ms: 服务端耗时。
         degraded: 是否发生降级。
-        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱模式为空；
+        graph_path: 图谱回答走的路（template / nl2cypher / page / none），非图谱模式为空；
             agent 模式也记录（按工具实际走过的路，生成式优先）。
         gate: 图谱资格判定结论；影子模式下被拦的问题以 shadow: 前缀出现；
             agent 模式下生成结果被锚定校验丢弃时为 result_not_anchored。
@@ -377,7 +379,7 @@ class ConversationMessage(BaseModel):
         notes: 说明列表。
         elapsed_ms: 服务端耗时。
         created_at: 写入时间。
-        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱路线为空。
+        graph_path: 图谱回答走的路（template / nl2cypher / page / none），非图谱路线为空。
         gate: 资格判定结论（含 agent 的 result_not_anchored）。
         cypher: 实际执行的生成式查询（最多 500 字），仅生成式结果有值。
     """
@@ -427,7 +429,7 @@ class QaRecordItem(BaseModel):
         question: 用户问题原文（最多 500 字符）。
         answer: 回答正文（最多 2000 字符）。
         handled: 管理员是否已处理（不再出现在待改进列表）。
-        graph_path: 图谱回答走的路（template / nl2cypher / none），非图谱模式为空。
+        graph_path: 图谱回答走的路（template / nl2cypher / page / none），非图谱模式为空。
         gate: 图谱资格判定结论。
     """
 

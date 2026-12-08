@@ -336,7 +336,7 @@ class AppStore:
             cached: 是否命中缓存。
             question: 用户问题原文，写入前截断到 500 字符。
             answer: 回答正文，写入前截断到 2000 字符。
-            graph_path: 图谱回答走的路（template / nl2cypher / none）。
+            graph_path: 图谱回答走的路（template / nl2cypher / page / none）。
             gate: 图谱资格判定结论（灰度期含 shadow: 前缀）。
         """
         try:
@@ -387,7 +387,7 @@ class AppStore:
             status: `poor` 表示依据不足或错误（status IN ('insufficient','error')）；
                 其它非空值按状态精确过滤；None 表示全部。
             handled: True / False 过滤处理状态；None 表示全部。
-            graph_path: 按图谱路径精确过滤（template / nl2cypher / none）；
+            graph_path: 按图谱路径精确过滤（template / nl2cypher / page / none）；
                 None 表示全部。改造前的旧记录该列为 NULL，不会被这三种值命中。
             mode: 按回答模式精确过滤（rag / graph / hybrid / agent）；None 表示全部。
 
@@ -465,7 +465,7 @@ class AppStore:
         Args:
             status: 与 `recent_qa` 同义：`poor` 表示依据不足或错误，其它值精确匹配。
             handled: 是否已处理；None 表示全部。
-            graph_path: 按图谱路径过滤（template / nl2cypher / none）。
+            graph_path: 按图谱路径过滤（template / nl2cypher / page / none）。
             mode: 按回答模式过滤（rag / graph / hybrid / agent）。
 
         Returns:
@@ -720,7 +720,7 @@ class AppStore:
             notes: 说明列表。
             trace: 工具调用轨迹（agent 模式）。
             elapsed_ms: 服务端耗时。
-            graph_path: 图谱走的路（template / nl2cypher / none）。
+            graph_path: 图谱走的路（template / nl2cypher / page / none）。
             gate: 资格判定结论。
             cypher: 实际执行的生成式查询（最多 500 字）。
 

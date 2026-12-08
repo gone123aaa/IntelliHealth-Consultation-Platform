@@ -25,12 +25,12 @@ def graph():
     g.close()
 
 
-@pytest.mark.parametrize("question,name", QUESTIONS)
-def test_nl2cypher_is_valid_and_executable(graph, question, name):
+@pytest.mark.parametrize("question", [q for q, _ in QUESTIONS], ids=[n for _, n in QUESTIONS])
+def test_nl2cypher_is_valid_and_executable(graph, question):
     settings = get_settings()
     if not settings.llm_configured:
         pytest.skip("llm not configured")
-    query = NL2Cypher(DeepSeekLLM(settings), limit=10).generate(question, name=name)
+    query = NL2Cypher(DeepSeekLLM(settings), limit=10).generate(question)
     validate(query.cypher)
     result = graph.execute(query)
     assert result.rows

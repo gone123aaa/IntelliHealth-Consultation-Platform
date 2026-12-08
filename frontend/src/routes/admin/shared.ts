@@ -18,7 +18,6 @@ export const CONFIG_HINTS: Record<string, string> = {
   hybrid_doc_top_k: '双路模式文献段召回条数',
   retrieval_min_score: '文献相似度阈值（低于它的片段丢弃）',
   graph_topk: '图谱查询返回行数上限',
-  graph_recall_gate: '图谱资格门槛：0 关 / 1 影子（只记录）/ 2 开（兜底提示）',
   final_topk: '文献检索最终返回条数',
   auto_strategy: 'auto 路由表版本',
   llm_model: '生成所用模型',
@@ -49,6 +48,7 @@ export const GATE_TEXT: Record<string, string> = {
   no_graph_intent: '问题没有对应图谱关系',
   no_anchor: '问题里没有图谱实体',
   result_not_anchored: '结果没有挂在实体上',
+  unanchored: '结果未锚定，仅供参考',
   intent_anchor: '放到生成式查询',
   multi_anchor: '多个实体一起查',
 }

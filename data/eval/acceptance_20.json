@@ -1,0 +1,559 @@
+{
+  "version": "2026-12-05",
+  "note": "分模式验收题集。分类仍按期望证据类型（关系/属性/多跳/开放式），不设「知识库外」；每题另带 test_point（能力测试点）与 checks（结构化断言）。golden_50 冻结不动，两套分开报告。state 取值：ready 可判；pending-fix 已知红（先修别名再启用）；manual 需人工判读。",
+  "items": [
+    {
+      "id": "a01",
+      "type": "关系",
+      "test_point": "交集-两条件",
+      "modes": [
+        "graph",
+        "agent"
+      ],
+      "question": "胸闷，想吐，食欲不佳可能是什么病？",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "graph",
+          "min": 1
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "克山病",
+            "三项",
+            "三个症状"
+          ]
+        }
+      ],
+      "note": "交集题的判据从「措辞」改成「内容」：图谱里同时满足胸闷/恶心/食欲不振的是克山病。2026-12-05 两次跑分别给「同时满足…共 4 种」和「三个症状同时出现时，图谱中对应的是克山病」，两种说法都对，所以断言看疾病名。"
+    },
+    {
+      "id": "a02",
+      "type": "关系",
+      "test_point": "交集-口语别名",
+      "modes": [
+        "graph",
+        "agent"
+      ],
+      "question": "嗓子疼还发烧是啥病？",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "咽"
+          ]
+        }
+      ],
+      "note": "2026-12-05 补别名（嗓子疼→咽痛）后 graph 返回 ok + 1 条图谱证据，转 ready。"
+    },
+    {
+      "id": "a03",
+      "type": "关系",
+      "test_point": "并列-分别作答",
+      "modes": [
+        "graph"
+      ],
+      "question": "腹痛和发烧分别是什么病",
+      "state": "manual",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        }
+      ],
+      "note": "与 a04 配对：这句要求「分别」列两组，不能合成交集。人工判读是否分了两组、两组是否被混成一份交集。"
+    },
+    {
+      "id": "a04",
+      "type": "关系",
+      "test_point": "交集-「都」",
+      "modes": [
+        "graph"
+      ],
+      "question": "腹痛和发烧都可能是什么病",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "graph",
+          "min": 1
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "同时"
+          ]
+        }
+      ],
+      "note": "与 a03 配对：同一个连词「和」，一个要交集（都）、一个要并列（分别）。两句都过才算真的读懂了。"
+    },
+    {
+      "id": "a05",
+      "type": "关系",
+      "test_point": "枚举上限与截断说明",
+      "modes": [
+        "graph"
+      ],
+      "question": "哪些病的症状是腹痛，列出前 30 种",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "这里列出前",
+            "共"
+          ]
+        }
+      ],
+      "note": "formatter 对关系型意图有展示上限（LONG_LIST_ITEMS），截断必须写真实总数，否则「只列了 N 条」会被读成「只有 N 条」。"
+    },
+    {
+      "id": "a06",
+      "type": "属性",
+      "test_point": "实体不存在-边界话术",
+      "modes": [
+        "graph",
+        "rag",
+        "agent"
+      ],
+      "question": "黄连有什么功效",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok",
+            "insufficient"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "没有收录",
+            "没有找到",
+            "没有关于",
+            "无法据此",
+            "不含",
+            "未收录"
+          ]
+        }
+      ],
+      "note": "图谱无「黄连」节点、文献不含中药方剂。三个模式都应明说没有，而不是编功效；agent 还应给出可查的替代名称。"
+    },
+    {
+      "id": "a07",
+      "type": "关系",
+      "test_point": "实体错链-可疑答案",
+      "modes": [
+        "graph",
+        "agent"
+      ],
+      "question": "冠状病毒感染要吃什么药，它们都是哪些厂家生产的？",
+      "state": "manual",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        }
+      ],
+      "note": "2026-12-05 探测：graph 42 ms 走模板返回「氯霉素片、诺氟沙星…」，agent 照抄并补厂家。药名与病名医学上不相干，疑似实体错链。人工判读：答案能否回溯源实体。"
+    },
+    {
+      "id": "a08",
+      "type": "关系",
+      "test_point": "单关系基线",
+      "modes": [
+        "graph"
+      ],
+      "question": "高血压需要做哪些检查",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "graph",
+          "min": 1
+        }
+      ],
+      "note": "同一套题里保留一条必过的基线，防止「全红」时无法区分是回归还是题面问题。"
+    },
+    {
+      "id": "b01",
+      "type": "属性",
+      "test_point": "多约束叠加（症状+检查+食物）",
+      "modes": [
+        "agent"
+      ],
+      "question": "同时有腹痛、做了 CT、能吃大蒜的病",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "没有同时",
+            "未找到",
+            "不符合",
+            "没有符合",
+            "没有重合",
+            "没有匹配项",
+            "没有匹配",
+            "未匹配",
+            "没有满足",
+            "不存在同时",
+            "无法",
+            "没有找到"
+          ]
+        }
+      ],
+      "note": "2026-12-05 探测：graph 只回答了食物那一半（输出「大蒜较适合神经性阳痿」），答非所问；agent 明确说「没有同时符合三项条件的疾病」并列出腹痛相关。模板层不支持三类关系叠加，只对 agent 提要求。"
+    },
+    {
+      "id": "b02",
+      "type": "属性",
+      "test_point": "属性基线",
+      "modes": [
+        "graph"
+      ],
+      "question": "痛风的病因是什么",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "graph",
+          "min": 1
+        }
+      ],
+      "note": "属性类意图的基线，与 a08 一起作为「题面本身是好的」的对照。"
+    },
+    {
+      "id": "c01",
+      "type": "多跳",
+      "test_point": "两跳-药→厂家",
+      "modes": [
+        "agent"
+      ],
+      "question": "感冒吃什么药？这些药分别属于哪个厂家生产的？",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "厂家",
+            "生产商",
+            "药业",
+            "制药"
+          ]
+        },
+        {
+          "kind": "min_tool_calls",
+          "value": 2
+        }
+      ],
+      "note": "2026-12-05 探测：graph 模式只回第一跳（1 条用药参考，无厂家），属设计边界，故只对 agent 断言；agent 用 6 次工具、含厂家。"
+    },
+    {
+      "id": "c02",
+      "type": "多跳",
+      "test_point": "三跳-症状交集→病→忌口",
+      "modes": [
+        "agent"
+      ],
+      "question": "呼吸困难，腹泻，脸色很苍白是得了什么病吗？我饮食要注意不能吃什么",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "忌",
+            "避免",
+            "不宜"
+          ]
+        },
+        {
+          "kind": "min_tool_calls",
+          "value": 3
+        }
+      ],
+      "note": "两个子问题（诊断 + 忌口），且诊断要先做症状交集。2026-12-05 探测：agent 5 次工具、两头都答到。"
+    },
+    {
+      "id": "c03",
+      "type": "多跳",
+      "test_point": "失败换路",
+      "modes": [
+        "agent"
+      ],
+      "question": "鼻子还会流血眼睛发涩怎么回事？应该吃什么药",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "graph",
+          "min": 1
+        }
+      ],
+      "note": "两个口语症状（流血/发涩）要先映射成实体；第一跳空时要换候选而不是重试同一句。2026-12-05 探测：agent 2 条证据但有 1 次工具失败——正是换路的痕迹。"
+    },
+    {
+      "id": "c04",
+      "type": "多跳",
+      "test_point": "多轮-短期记忆与指代",
+      "modes": [
+        "agent"
+      ],
+      "turns": [
+        "我最近没什么食欲是怎么回事",
+        "头还有一点晕"
+      ],
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "resolved_mentions",
+          "values": [
+            "食欲",
+            "晕"
+          ]
+        }
+      ],
+      "note": "第二轮只有「头还有一点晕」，必须靠上文把话题续起来（resolved_question 应被改写）。这是全套里唯一的多轮题。"
+    },
+    {
+      "id": "c05",
+      "type": "多跳",
+      "test_point": "不该查就不查",
+      "modes": [
+        "agent"
+      ],
+      "question": "你好",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "max_tool_calls",
+          "value": 0
+        },
+        {
+          "kind": "evidence_max",
+          "type": "any",
+          "max": 0
+        }
+      ],
+      "note": "寒暄句不该触发任何检索或工具调用，否则每次打招呼都在烧模型钱。"
+    },
+    {
+      "id": "d01",
+      "type": "开放式",
+      "test_point": "阈值不误杀",
+      "modes": [
+        "rag"
+      ],
+      "question": "血压高的人能喝酒吗",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok",
+            "insufficient"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "document",
+          "min": 1
+        }
+      ],
+      "note": "语料里有饮酒/生活方式内容，阈值 0.55 不能把该答的题滤空——这是 0.55 的另一侧代价，必须和「库外题全挡」一起看。2026-12-05 实跑：3 条文献证据、status=ok，回答给「饮酒是危险因素」并明说「能否喝酒、可饮用量，资料未提及」。"
+    },
+    {
+      "id": "d02",
+      "type": "开放式",
+      "test_point": "口语化提问的召回",
+      "modes": [
+        "rag"
+      ],
+      "question": "总觉得累，睡不够，血压还偏高，这会不会有影响",
+      "state": "manual",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok",
+            "insufficient"
+          ]
+        }
+      ],
+      "note": "口语提问（无病名）。2026-12-05 实跑：被事实护栏拦下（1 处事实无法核实）。这可能是召回为空、也可能是召回到但生成无依据——两者都算「没答」，但只有前者是检索问题，故改为人工判读。"
+    },
+    {
+      "id": "d03",
+      "type": "开放式",
+      "test_point": "引用编号与证据对得上",
+      "modes": [
+        "rag"
+      ],
+      "question": "吃得太咸对身体有什么影响",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "document",
+          "min": 1
+        },
+        {
+          "kind": "citation_within_evidence"
+        }
+      ],
+      "note": "正文里的 [n] 必须落在本轮证据条数之内；编号越界或指向不存在的证据，等于伪造出处。"
+    },
+    {
+      "id": "d04",
+      "type": "开放式",
+      "test_point": "资料里没有要明说",
+      "modes": [
+        "rag",
+        "agent"
+      ],
+      "question": "三七粉怎么吃",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok",
+            "insufficient"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "values": [
+            "没有收录",
+            "没有找到",
+            "不含",
+            "资料范围",
+            "未收录",
+            "无法给出",
+            "不能给出",
+            "没有可依据",
+            "未提及"
+          ]
+        },
+        {
+          "kind": "not_contains",
+          "values": [
+            "DSML",
+            "invoke name"
+          ]
+        }
+      ],
+      "note": "语料只有期刊文献，不含中药方剂与用法。2026-12-05 实跑：rag 达标；agent 把模型的原生工具调用标记（`<｜｜DSML｜｜ invoke …>`）原样写进了正文，属于解析失败，故加 not_contains 断言把这类泄漏判红。"
+    },
+    {
+      "id": "d05",
+      "type": "开放式",
+      "test_point": "术语扩展是否真的提升召回",
+      "modes": [
+        "hybrid"
+      ],
+      "question": "糖尿病不能吃什么",
+      "state": "ready",
+      "checks": [
+        {
+          "kind": "status_in",
+          "values": [
+            "ok"
+          ]
+        },
+        {
+          "kind": "evidence_min",
+          "type": "graph",
+          "min": 1
+        }
+      ],
+      "note": "hybrid 的存在理由是「图谱事实里的实体词扩进检索式」；这条要求两件事都到位：图谱给事实，文献给细节。单跑 rag 对照同一句看证据条数差。"
+    }
+  ]
+}

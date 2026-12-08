@@ -9,6 +9,7 @@ from contexts.medical_qa.application.executor.agent_executor import (
     SYSTEM,
     AgentExecutor,
     _drop_retrieval_narration,
+    _drop_tool_markup,
 )
 from contexts.medical_qa.application.executor.base import ExecContext
 from contexts.medical_qa.application.tools import ToolOutcome
@@ -480,3 +481,49 @@ def test_answer_trailing_punctuation_is_tidied():
     answer = make_executor([turn]).run(ctx("高血压有什么症状"))
     assert answer.text.endswith("。")
     assert "，。" not in answer.text
+
+
+def test_tool_markup_is_stripped_from_answer():
+    """模型把原生调用标记当正文吐出来时，协议碎片不能进答案。"""
+    turn = ToolTurn(
+        content='<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="doc_search">'
+        '<｜｜DSML｜｜ parameter name="query">三七 冲服 每日用量</｜｜DSML｜｜ parameter>'
+    )
+    answer = make_executor([turn]).run(ctx("三七粉怎么吃"))
+    assert "DSML" not in answer.text
+    assert "invoke" not in answer.text
+    assert "三七 冲服" not in answer.text
+    assert answer.degraded is True
+    assert any("工具调用片段" in note for note in answer.notes)
+
+
+def test_markup_only_answer_is_retried_once():
+    """正文被调用标记顶掉时补一次请求，用户不该为模型的抖动重问一遍。"""
+    markup = '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="doc_search">'
+    turns = [ToolTurn(content=markup), ToolTurn(content="资料里没有黄连的功效记载。")]
+    answer = make_executor(turns).run(ctx("黄连有什么功效"))
+    assert "DSML" not in answer.text
+    assert "没有黄连" in answer.text
+    assert answer.degraded is False
+    assert any("重试一次补出正文" in note for note in answer.notes)
+
+
+def test_markup_twice_falls_back_to_plain_text():
+    markup = '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="doc_search">'
+    turns = [ToolTurn(content=markup), ToolTurn(content=markup)]
+    answer = make_executor(turns).run(ctx("黄连有什么功效"))
+    assert "没能正常生成" in answer.text
+    assert answer.degraded is True
+    assert any("重试仍然返回工具调用标记" in note for note in answer.notes)
+
+
+def test_markup_after_prose_keeps_the_prose():
+    """标记之前的正文是有效内容，要留下。"""
+    cleaned, leaked = _drop_tool_markup("黄连没有收录。补充：<｜｜DSML｜｜ invoke name=\"x\">")
+    assert leaked is True
+    assert cleaned == "黄连没有收录。补充："
+
+
+def test_markup_free_text_is_untouched():
+    text = "高血压的常见症状包括头晕、头痛。"
+    assert _drop_tool_markup(text) == (text, False)

@@ -289,10 +289,12 @@ class Answer:
         notes: 降级、重试等人类可读说明，逐条展示给用户。
         trace: agent 模式的工具调用轨迹，其它模式为空元组。
         resolved_text: 有上文时改写后的问题；与原文相同时为 None。
-        graph_path: 图谱回答实际走的路（template / nl2cypher / none），非图谱模式为 None。
-        gate: 图谱资格判定结论（如 intent_anchor、single_anchor_open、shadow:...），未判定为 None。
+        graph_path: 图谱回答实际走的路（template / nl2cypher / page / none），非图谱模式为 None。
+        gate: 图谱资格判定结论（intent_anchor / multi_anchor / no_graph_intent / no_anchor /
+            unanchored；影子期带 shadow: 前缀），未判定为 None。
         cypher: 本次实际执行的生成式查询（截断 500 字），仅供 graph 模式的折叠回显。
-        blocked: 是否被事实护栏拦下（正文已换成说明，原答案不予展示）。
+        blocked: 是否因事实护栏整段放弃了生成答案（正文只剩图谱事实或一句「已不予展示」）；
+            按句删成功时为 False，由 degraded 标记答案不完整。
         disputed: 事实护栏判定的无依据陈述，供界面与评测追溯。
     """
 

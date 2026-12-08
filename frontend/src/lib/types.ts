@@ -41,7 +41,7 @@ export interface ChatMeta {
   cached: boolean
   elapsed_ms: number
   degraded: boolean
-  /** 图谱走的路：template / nl2cypher / none；非图谱路线为 null。 */
+  /** 图谱走的路：template / nl2cypher / page / none；非图谱路线为 null。 */
   graph_path?: string | null
   /** 资格判定结论（被门槛拦下或结果被锚定校验丢弃时非空）。 */
   gate?: string | null
@@ -79,7 +79,7 @@ export interface ConversationMessage {
   agent_trace: AgentTraceItem[]
   elapsed_ms: number
   created_at: string
-  /** 图谱走的路（template / nl2cypher / none）；随消息落库，刷新后仍可回显。 */
+  /** 图谱走的路（template / nl2cypher / page / none）；随消息落库，刷新后仍可回显。 */
   graph_path?: string | null
   gate?: string | null
   cypher?: string | null
@@ -169,7 +169,7 @@ export interface QaRecord {
   answer: string
   /** 管理员标过「已看过」之后不再出现在待改进列表里。 */
   handled: boolean
-  /** 图谱走的路：template / nl2cypher / none；非图谱路线为 null。 */
+  /** 图谱走的路：template / nl2cypher / page / none；非图谱路线为 null。 */
   graph_path: string | null
   /** 资格判定结论；被门槛拦下或结果被锚定校验丢弃时非空。 */
   gate: string | null

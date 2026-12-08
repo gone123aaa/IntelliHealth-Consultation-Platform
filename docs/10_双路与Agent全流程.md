@@ -23,7 +23,7 @@
 
 | | 双路 `hybrid` | Agent `agent` |
 | --- | --- | --- |
-| 入口 | `HybridExecutor.run()`（`hybrid_executor.py:112`） | `AgentExecutor.run()`（`agent_executor.py:155`）→ 兜底 `MultiHopAgent.answer()` |
+| 入口 | `HybridExecutor.run()`（`hybrid_executor.py:116`） | `AgentExecutor.run()`（`agent_executor.py:273`）→ 兜底 `MultiHopAgent.answer()` |
 | 图谱 | `GraphExecutor.collect()`，**不摘要**，走同一个 `GraphRecall` | 交给模型当工具用：`graph_template` / `nl2cypher` |
 | 文献 | 检索一次，query = 原问题 + 事实里的实体词 | 交给模型当工具用：`doc_search` |
 | 生成 | **一次**模型调用，事实与文献分区喂进去 | **多轮**工具调用循环，最多 5 轮 / 10 次工具 / 24 秒（最后一轮不给工具，只写正文） |
@@ -43,7 +43,7 @@
 
 ```
 question：用户问句（mode=hybrid）
-   │ qa_service.answer() → RagExecutor/HybridExecutor.run()
+   │ qa_service.answer()（模式分发）→ HybridExecutor.run()
    ▼
 GraphExecutor.collect()：复用图谱召回，但不做摘要
    │ 产出 GraphSegment(text=事实文本, evidence=图谱证据, timings={link,graph,verify})
@@ -58,7 +58,7 @@ entity_terms(facts, 证据标题)：从事实里抽实体词
 build_followup_query(原问题, terms)：原问题 + 不在原问题里的词
    │ 形如「高血压有哪些并发症 心力衰竭 心绞痛」
    ▼
-HybridRetriever.retrieve(query)：阈值 0.55、取 6 块（与 rag 完全同一套检索）
+retrieve_detailed(retriever, query)：阈值 0.55、取 6 块（与 rag 完全同一套检索，另带失败标记）
    │ 向量路挂了退回 BM25，并在 notes 里说明
    ▼
 两段都空？ ──是──→ 「图谱与文献都没有找到…」status=insufficient
@@ -71,8 +71,10 @@ _compose()：一次模型调用，把事实和文献分区喂进去
 sanitize_citations()：删掉越界的 [n]（只对文献编号）
    ▼
 FactGuardrail.check()：核查「有依据吗」
-   │ 被拦 → 有图谱事实就只回事实（degraded），没有就整段不予展示（insufficient）
-   │ 两种情况下都不再列文献证据——那批文献支撑的答案已经被打回了
+   │ 没过 → 按 unsupported 里的原句逐句删；删干净了正文留下，正文或 notes 说明「已隐藏 N 处…」，
+   │        status=ok、degraded=true，文献证据照常列
+   │ 删不干净（有断言对不上句子 / 剩余不足 12 字 / 护栏没列原句）→ 有图谱事实就只回事实（degraded），
+   │        没有就整段不予展示（insufficient）；这两种才不列文献证据
    ▼
 Answer：证据 = 图谱证据 + 文献证据，route=hybrid 或 rag
 ```
@@ -110,29 +112,30 @@ user 部分是四段拼接（`fusion.py:118-119`）：
 | 规则 | 位置 |
 | --- | --- |
 | 编号**只对应文献**，图谱事实不带编号 | `fusion.py:28` |
-| 文献行 `[{i}] {chunk.text[:240]}`，i 从 1 到命中数 | `hybrid_executor.py:250-253` |
+| 文献行 `[{i}] {chunk.text[:240]}`，i 从 1 到命中数 | `hybrid_executor.py:256-259` |
 | 越界/`[0]`/跨度 >20 的标注从正文删除并计数 | `citation.py:84-116` |
-| 文献证据条数 = `min(max(3, 正文最大引用号), 命中数)` | `hybrid_executor.py:214` |
-| 证据顺序：图谱证据在前（仅 facts 非空时），文献追加在后 | `hybrid_executor.py:171`、`:215` |
-| 前端按 `kind` 把 evidence 分成 `stage=graph` / `stage=rag` 两栏 | `interfaces/api.py:490` |
+| 文献证据条数 = `min(max(3, 正文最大引用号), 命中数)` | `hybrid_executor.py:219` |
+| 证据顺序：图谱证据在前（仅 facts 非空时），文献追加在后 | `hybrid_executor.py:175`、`:220` |
+| 前端按 `kind` 把 evidence 分成 `stage=graph` / `stage=rag` 两栏 | `interfaces/api.py:595` |
 
 ### 1.5 route 与 status 的真值表
 
 | 图谱段 | 文献 | route | status | 正文 |
 | --- | --- | --- | --- | --- |
 | OK 且 facts 非空 | 有 | `hybrid` | `ok` / `degraded` | 模型综合 |
-| OK 且 facts 非空 | 无（被阈值刷光） | `hybrid` | `degraded` | 只有事实 + note「未检索到相关文献，仅使用图谱事实」 |
+| OK 且 facts 非空 | 无（被阈值刷光） | `hybrid` | `ok`（`degraded=true`） | 只有事实 + note「未检索到相关文献，仅使用图谱事实」 |
 | 空/失败 | 有 | `rag` | `ok` / `degraded` | 文献综合（等于退化成单路） |
 | 两段都空 | — | `rag` | `insufficient` | 「图谱与文献都没有找到…」 |
 | 图谱段 failed **且** 文献两路都挂 | — | `rag` | `error` | 「知识图谱与资料检索暂时都不可用…」 |
-| 护栏拦截（有 facts） | 有 | `rag` | `degraded` | 只回图谱事实（不列文献证据） |
-| 护栏拦截（无 facts） | 有 | `rag` | `insufficient` | 只回一句「已不予展示」（不列证据） |
+| 护栏没过，按句删干净 | 有 | `hybrid`（有 facts）/ `rag` | `ok`（`degraded=true`） | 保留可核实部分 + note「已隐藏 N 处无法在资料中核实的内容。」，文献证据照常列 |
+| 护栏没过，删不干净（有 facts） | 有 | `rag` | `degraded` | 只回图谱事实 + note「文献部分有 N 处…未予展示。」（不列文献证据） |
+| 护栏没过，删不干净（无 facts） | 有 | `rag` | `insufficient`（`blocked=true`） | 只回一句「已不予展示」（不列证据） |
 
 ⚠️ 注意两个反直觉点：
 
-- `route=hybrid` **只在「图谱段 OK 且有事实」时出现**，其余所有情况（包括被护栏拦）都写 `rag`。
-  所以「route 是 rag」不代表「双路没跑」。
-- 「图谱有、文献空」是 `degraded` 而不是 `ok`——因为 `degraded` 里含 `not used_llm`，这条分支模型压根没参与。
+- `route=hybrid` **只在「图谱段 OK 且有事实」时出现**，整段被护栏拦下时写 `rag`；
+  按句删成功不算拦截，route 仍是 `hybrid`。所以「route 是 rag」不代表「双路没跑」。
+- 「图谱有、文献空」的 `status` 是 `ok`，但 `degraded=true`——因为 `degraded` 里含 `not used_llm`，这条分支模型压根没参与。判降级要看 `degraded` 字段，不要拿 `status` 代替。
 
 ### 1.6 失败时用户看到什么
 
@@ -140,11 +143,11 @@ user 部分是四段拼接（`fusion.py:118-119`）：
 | --- | --- | --- |
 | 图谱段失败 | 不变 | 答案只来自文献 + note「知识图谱不可用，已仅使用文献回答」 |
 | 图谱没命中实体 | 不变 | 同上，note 换成「未从图谱命中相关实体…」 |
-| 文献检索被阈值刷光 | `degraded` | 只有图谱事实 |
+| 文献检索被阈值刷光 | `ok`（`degraded=true`） | 只有图谱事实 |
 | 向量路挂、BM25 正常 | 不变 | 文献来自关键词检索 + note 说明降级 |
 | 两段都空 | `insufficient` | 「图谱与文献都没有找到与该问题直接相关的内容。」 |
 | 两段全挂 | `error` | 「知识图谱与资料检索暂时都不可用，请稍后再试。」 |
-| 护栏拦截 | `degraded` / `insufficient` | 见 §1.5 |
+| 护栏没过 | `ok`（`degraded=true`）/ `degraded` / `insufficient` | 见 §1.5；删得干净就照常给答案和文献证据 |
 
 ---
 
@@ -156,9 +159,9 @@ user 部分是四段拼接（`fusion.py:118-119`）：
 
 | 路径 | 入口 | 什么时候走 |
 | --- | --- | --- |
-| **A. 工具调用循环** | `AgentExecutor.run()`（`agent_executor.py:155`） | 默认；`llm` 存在且可用 |
-| **B. 固定 DAG 兜底** | `DagFallback.run()` → `MultiHopAgent.answer()`（`agent_executor.py:85`） | ①启动时模型不可用；②循环中模型调用抛错且剩余预算 > 1 秒 |
-| **C. 无回退错误** | `_fallback_answer()`（`agent_executor.py:343`） | 走了 B 但容器没配兜底（实际装配里不会发生） |
+| **A. 工具调用循环** | `AgentExecutor.run()`（`agent_executor.py:273`） | 默认；`llm` 存在且可用 |
+| **B. 固定 DAG 兜底** | `DagFallback.run()` → `MultiHopAgent.answer()`（`agent_executor.py:203`） | ①启动时模型不可用；②循环中模型调用抛错且剩余预算 > 1 秒 |
+| **C. 无回退错误** | `_fallback_answer()`（`agent_executor.py:517`） | 走了 B 但容器没配兜底（实际装配里不会发生） |
 
 路径 A 是「真 agent」——模型自己选工具、自己看结果、自己决定还要不要继续。
 路径 B 是「假 agent」——按意图规则跑固定跳序，结果是确定的。**两条路径的答案质量不同**，写在这里是为了
@@ -176,7 +179,7 @@ for step in range(5)：                 ← agent_max_steps，默认 5
 工具定义 = [] if 最后一轮 else specs()   ← 收尾轮：不给工具，逼模型写正文
    ▼
 llm.complete_with_tools(SYSTEM, messages, 工具定义, timeout_s=剩余预算)
-   │ 工具定义来自 ToolBox.specs()（4 个）
+   │ 工具定义来自 ToolBox.specs()（3 个）
    ▼
 这一轮没要求调工具？
    ├─ 是 → 采用模型正文，结束
@@ -190,6 +193,12 @@ llm.complete_with_tools(SYSTEM, messages, 工具定义, timeout_s=剩余预算)
 正文为空？ → 用「最后一次查到的图谱事实 + 本次没查全」作答；
             有证据但没事实 → 「检索到 N 条资料，但没能整理成回答」；没证据 → insufficient
    ▼
+正文里混进模型的原生调用标记（`<｜｜DSML｜｜ …>`）？
+   ├─ 有 → 剥掉标记，只保留标记之前的正文（`_drop_tool_markup`）
+   │        └─ 剥完没正文 → 补一次「只要正文、不给工具」的请求（约五次一次会撞上，重试多半能救回）
+   │                         └─ 仍失败 → 「本次回答没能正常生成（工具调用片段未被正确解析）」，置 degraded
+   └─ 无 → 原样
+   ▼
 Answer：route=agent，timings={"agent": 整轮毫秒}，trace 进 meta.agent_trace
 ```
 
@@ -197,9 +206,9 @@ Answer：route=agent，timings={"agent": 整轮毫秒}，trace 进 meta.agent_tr
 
 | 工具名 | 一句话作用 | 底层 | 位置 |
 | --- | --- | --- | --- |
-| `graph_template` | 按预定义关系查一跳图谱（症状/病因/用药……） | `GraphRecall.template()` → `graph.execute(build_query())` | `tools.py:259` |
-| `nl2cypher` | 现生成只读 Cypher 再执行，**强制锚定校验** | `GraphRecall.natural(verify_anchor=True)` | `tools.py:294` |
-| `doc_search` | 文献向量检索，返回带页码摘录 | `HybridRetriever.search()` + 工具自己的门槛 0.66（见 §2.5） | `tools.py:325` |
+| `graph_template` | 按预定义关系查一跳图谱（症状/病因/用药……） | `GraphRecall.template()` → `graph.execute(build_query())` | `tools.py:258` |
+| `nl2cypher` | 现生成只读 Cypher 再执行，**强制锚定校验** | `GraphRecall.natural(verify_anchor=True)` | `tools.py:311` |
+| `doc_search` | 文献向量检索，返回带页码摘录 | `HybridRetriever.search()` + 工具自己的门槛 0.66（见 §2.5） | `tools.py:377` |
 
 约束（都是刻意的）：
 
@@ -272,7 +281,7 @@ compose：一次模型调用把事实与文献拼成正文
 END
 ```
 
-节点与边：`agent.py:138-149`。这条路的 `Answer.timings` **只有一个 `agent` 键**（`agent_executor.py:240`），
+节点与边：`agent.py:138-149`。这条路的 `Answer.timings` **只有一个 `agent` 键**（`agent_executor.py:533`），
 没有 `graph`/`retrieve` 分段——工具级耗时只在 `trace` 里。
 
 ### 2.7 失败语义
@@ -290,10 +299,12 @@ END
 | 正文为空且无证据 | `insufficient`「未能从图谱或文献中获取有效信息，请换一种问法。」 |
 | 有工具调用失败 | note「有 N 次工具调用失败」，但仍返回已有内容 |
 | 图谱和文献都空（路径 B） | `insufficient`「现有资料中没有找到…」（2026-12-04 修：此前报 `ok`） |
-| 护栏拦截（路径 B） | 有事实 → 只回事实；无事实 → `insufficient` 一句说明 |
+| 护栏没过（路径 B） | 按句删干净 → `ok`（`degraded=true`）；删不干净 → 有事实只回事实、无事实 `insufficient` 一句说明 |
 
-`degraded` 只在三种情况置真：**退回固定编排**、**预算/步数耗尽**、**正文空用摘要代替**。
+路径 A 的 `degraded` 只在三种情况置真：**退回固定编排**、**预算/步数耗尽**、**正文空用摘要代替**。
 单次工具调用失败**不算**——还有别的工具可用，`trace` 里也看得见，标成降级会淹没真正要紧的信号。
+路径 B 整体就是「退回固定编排」，所以答案一律 `degraded=true`；它内部按句删成功时也置真
+（答案缺了一部分），删不干净整段拦下时同样置真（模型答案不展示本身就是降级）。
 （2026-12-04 之前 agent 从不置 `degraded`，评测里「降级率」对 agent 恒为 0，是个假数据。）
 
 ### 2.8 2026-12-04 夜修：药品 / 厂家题不该去翻文献
@@ -402,7 +413,8 @@ graph_template(SYMPTOM_DISEASE) ×3  →  graph_template(DISEASE_NO_EAT) ×3
 | `LazyEntityLinker` / `IntentClassifier` | `container.py:101`、`:122` | recall、agent 兜底、`QAService` |
 | `DeepSeekLLM` | `container.py:105` | 全部（hybrid 的图谱段显式传 `llm=None`，不摘要） |
 
-所以：改 `gate_mode`、改阈值、改别名表，**四条线一起变**；热改入口在 `container.py:209-212`。
+所以：改 `gate_mode`、改阈值、改别名表，**四条线一起变**；热改入口在 `container.py:195-212`
+（注意 `graph_recall_gate` 已从可改白名单下线，只能改配置文件后重启）。
 
 ---
 

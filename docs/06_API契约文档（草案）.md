@@ -14,7 +14,7 @@
 | 对应代码 | `contexts/medical_qa/interfaces/`（schema.py / api.py） |
 | 契约基线 | **v0 = 原契约**；**v1 = 四模式增量，已于 2026-12-02 实现**（四模式均可用） |
 | 服务版本 | `app_version` 默认 `1.0.0` |
-| 最后更新 | 2026-12-02 |
+| 最后更新 | 2026-12-06 |
 
 ---
 
@@ -30,8 +30,8 @@
 | 字符编码 | UTF-8 |
 | 时间单位 | 毫秒（`*_ms`），整型 |
 | 字段命名 | 小写下划线（`snake_case`），不做驼峰转换 |
-| 时间戳 | 契约中**不返回**服务端时间戳；需要时由前端本地生成 |
-| 多轮会话 | **无**。每次请求独立，服务端不保存上下文；历史由前端本地存储 |
+| 时间戳 | 问答响应不返回服务端时间戳；会话、问答记录与异常日志返回服务端 ISO 时间戳（`created_at` / `updated_at` / `ts`） |
+| 多轮会话 | **有**（v5 起）。会话存服务端，带 `conversation_id` 时取同模式线程最近 3 轮作上下文，见 4.13 |
 | 幂等性 | `GET` 幂等；`POST /v1/chat` 非幂等（有缓存但对外语义不保证） |
 
 ### 1.2 鉴权现状
@@ -40,7 +40,8 @@
 | --- | --- |
 | `GET /`、`GET /health` | 无 |
 | `POST /v1/auth/login` | 无（凭账号密码换会话） |
-| `POST /v1/auth/logout`、`GET /v1/auth/me` | 是（未登录时 401，由前端跳到登录页） |
+| `POST /v1/auth/logout` | 否（只清 Cookie；未登录调用同样返回 200 `{"ok": true}`） |
+| `GET /v1/auth/me` | 是（未登录时 401，由前端跳到登录页） |
 | `POST /v1/chat` | **需登录**（HttpOnly Cookie 会话）；**管理员调用返回 403**（v3） |
 | `/v1/admin/health`、`/v1/admin/health/deep`、`/v1/admin/config`、`/v1/admin/errors`、`/v1/admin/records`、`/v1/admin/documents` | **需管理员角色**，非管理员 403 |
 
@@ -84,7 +85,7 @@
 | 404 | `not_found` | 请求的资源不存在。 | 路径不存在 |
 | 405 | `method_not_allowed` | 请求无法处理。 | 方法不允许 |
 | 503 | `auth_not_configured` | 登录未配置，请联系管理员。 | `AUTH_USERS` 为空 |
-| 503 | `http_error` | 请求无法处理。 | 问答服务未装配 / 重建服务不可用 |
+| 503 | `http_error` | 请求无法处理。 | 问答服务未装配 |
 | 500 | `internal_error` | 服务暂时不可用，请稍后重试。 | 未捕获异常（同时写入异常日志） |
 
 > 除 401/403/404/405 外，其余 `HTTPException` 归一成 `http_error`，`detail` 不透出。
@@ -167,7 +168,7 @@
 | --- | --- | --- |
 | `auto` | 由意图分类自动路由（**等于 v0 行为**） | v1 缺省值 |
 | `rag` | 仅文献检索，不触碰图谱 | 已实现 |
-| `graph` | 仅知识图谱（模板 Cypher + NL2Cypher，执行前强验证） | 已实现 |
+| `graph` | 仅知识图谱（生成式 Cypher 优先 + 只读校验 + 锚定校验，模板兜底） | 已实现 |
 | `hybrid` | 图谱 + 文献双路（两段式） | 已实现 |
 | `agent` | 模型自主工具调用 | 已实现；v3 曾临时关闭接口，**当日恢复** |
 
@@ -182,7 +183,7 @@
 | --- | --- |
 | `link` | 实体链接 + 意图分类 |
 | `graph` | 图谱查询（含 NL2Cypher 生成与验证） |
-| `retrieve` | 文献召回（dense + BM25 + RRF） |
+| `retrieve` | 文献召回（dense TopK + 阈值过滤；BM25 只在向量路故障时兜底） |
 | `compose` | LLM 生成 / 摘要 |
 | `agent` | Agent 工具循环总耗时（仅 agent 模式） |
 
@@ -238,7 +239,7 @@
 
 ```json
 {
-  "name": "大健康 AI 问答平台",
+  "name": "大健康 AI 智能问述平台",
   "version": "1.0.0",
   "environment": "dev",
   "docs_url": "/docs"
@@ -252,7 +253,7 @@
 | `environment` | string | `dev` / `prod` 等 |
 | `docs_url` | string | 自动文档路径，固定 `/docs` |
 
-> ❓ **A1**：`name` 的缺省值当前含品牌字样，与前端「不出现机构名」的要求可能冲突。前端**不渲染**该字段；如需修改由配置 `APP_NAME` 控制（属后端配置变更，需单独确认）。
+> **A1（已关闭）**：`name` 的缺省值为产品名「大健康 AI 智能问述平台」，不含机构名；前端**不渲染**该字段，如需修改由配置 `APP_NAME` 控制。
 
 ---
 
@@ -269,14 +270,15 @@
   "version": "1.0.0",
   "components": {
     "neo4j": { "ok": true, "detail": "connected", "elapsed_ms": 12 },
-    "milvus": { "ok": true, "detail": "vector index present", "elapsed_ms": 0 },
-    "bm25": { "ok": true, "detail": "bm25 index present", "elapsed_ms": 0 },
-    "llm": { "ok": true, "detail": "configured", "elapsed_ms": 0 }
+    "milvus": { "ok": true, "detail": "索引文件已就绪（未连接校验）", "elapsed_ms": 0 },
+    "bm25": { "ok": true, "detail": "BM25 索引文件已就绪（未加载校验）", "elapsed_ms": 0 },
+    "embedding": { "ok": true, "detail": "模型目录已就绪（未加载校验）", "elapsed_ms": 0 },
+    "llm": { "ok": true, "detail": "密钥已配置（未调用）", "elapsed_ms": 0 }
   }
 }
 ```
 
-> 上例为**当前实现**的真实键集合（`build_health_checker` 组装 4 个探针，仅 `neo4j` 为必需）。`milvus` 是**目录/文件存在性探针**，不代表集合已加载完成。
+> 上例为**当前实现**的真实键集合（`build_health_checker` 组装 5 个探针，仅 `neo4j` 为必需）。`milvus` / `bm25` / `embedding` 都是**文件或目录存在性探针**，不代表集合已加载完成。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -374,12 +376,13 @@ v1 增加（可选，向后兼容）：
 | `meta.mode` | enum | **v1 新增**，回显请求的 `mode`（不是实际路径；判断实际路径请读 `route`） |
 | `meta.timings` | object | **v1 新增**，见 2.6 |
 | `meta.notes` | string[] | **v1 新增**，降级/重试等说明，人类可读中文 |
-| `meta.agent_trace` | array | **v1 新增**，仅 `mode=agent`；元素 `{tool, args, ms, ok}` |
+| `meta.agent_trace` | array | **v1 新增**，仅 `mode=agent`；元素 `{tool, args, ms, ok, note}`，`note` 为失败原因或补充说明（如 `result_not_anchored`） |
 | `meta.cached` | bool | 是否命中服务端缓存（TTL 600s，容量 512） |
 | `meta.elapsed_ms` | int | **服务端**处理耗时，从用例入口起算；不含网络与 FastAPI 反序列化 |
 | `meta.degraded` | bool | 是否发生降级或生成组件不可用 |
-| `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `none`；agent 模式同样记录（按工具实际走过的路，生成式优先），非图谱模式为 null |
-| `meta.gate` | string \| null | **P0 新增**，图谱资格判定：`intent_anchor` \| `no_graph_intent` \| `no_anchor` \| `result_not_anchored`；影子期被拦的问题以 `shadow:` 前缀出现 |
+| `meta.blocked` | bool | **v11 新增**，事实护栏是否整段拦下了答案（正文已换成说明，原答案不予展示）；按句删成功不算拦截，此时 `degraded=true` 且正文（rag/agent）或 `meta.notes`（hybrid）说明「已隐藏 N 处…」；仅 rag / hybrid / agent 可能为 true，graph 摘要不过护栏 |
+| `meta.graph_path` | string \| null | **P0 新增**，图谱回答走的路：`template` \| `nl2cypher` \| `page` \| `none`；`page` 表示结果超过上限、走翻页补充；agent 模式同样记录（按工具实际走过的路，生成式优先），非图谱模式为 null |
+| `meta.gate` | string \| null | **P0 新增**，图谱资格判定：放行理由 `intent_anchor` / `multi_anchor`；真正拦下 `no_graph_intent` / `no_anchor` / `result_not_anchored`；`unanchored` 表示结果已采信但标注「未锚定，仅供参考」（不计入拦下）。影子期（`graph_recall_gate=1`）以 `shadow:` 前缀出现 |
 | `meta.cypher` | string \| null | **v8 新增**，实际执行的生成式查询（最多 500 字，空白折叠）；仅 `graph` 模式的生成式回答有值，供前端折叠回显 |
 
 #### 响应时间预算（2026-12-02 实测，20 题 × 4 模式）
@@ -598,7 +601,7 @@ v1 增加（可选，向后兼容）：
   （它只是这两个状态的并集，界面上不再单列「待改进」）。
 - `mode`（**v7**）：`rag` / `graph` / `hybrid` / `agent` 精确筛选；非枚举值返回 422。
   参数 `graph_path` 已从接口移除（内部实现细节，对使用者没有意义）。
-- `summary`（**v7**）：本页记录的**状态与模式**分布；`gate_blocked` 只算**真正被拦下**的
+- `summary`（**v7**）：本页记录的**图谱路径与模式**分布（`template` / `nl2cypher` / `none`，以及 `rag` / `graph` / `hybrid` / `agent` / `auto`）；`gate_blocked` 只算**真正被拦下**的
   （`no_graph_intent` / `no_anchor` / `result_not_anchored`），影子期的 `shadow:` 前缀不计。
 - `page`（**v9**）：页码，从 1 开始，`ge=1`，0 或负数返回 422；越界页返回空 `items` 但 `total` 照给。
 - `total` / `page_size`：按当前筛选条件统计的总条数与每页条数（`limit` 默认 **10**，收敛到 1~200）。
@@ -699,7 +702,8 @@ POST /v1/conversations {"title": "高血压用药"}
 | v8 | 2026-12-03 | **增量**：`meta.cypher`（生成式查询回显，≤500 字）；`/v1/admin/records` 增 `graph_path` 筛选与 `summary` 本页分布；会话消息（`GET /v1/conversations/{id}`）增 `graph_path` / `gate` / `cypher`，刷新后仍可回显 | 纯增量；`graph_path=drop` 这类非枚举值返回 422，避免拼错参数静默返回全量 |
 | v9 | 2026-12-03 | **增量**：`/v1/admin/records` 增 `page` 入参与 `total` / `page` / `page_size` 出参，管理端问答记录改为分页（每页 20 条，`limit` 默认值同步改为 20）；`page=0` 返回 422，越界页返回空列表但 `total` 照给 | 纯增量；不带 `page` 的老调用等价于第 1 页；不带 `limit` 的老调用从 50 条变 20 条（`/v1/admin/errors` 仍是 50） |
 | v10 | 2026-12-03 | **破坏性语义变更**：一个会话只有一种检索方式——`conversation.mode` 由首问锁定，带上 `conversation_id` 换 `mode` 提问返回 409 `conversation_mode_mismatch`。**增量**：会话列表与详情增 `mode`（老会话按首条消息现算，只加列不回填）；新增 `DELETE /v1/conversations` 清空本人全部会话 | 前端必须改：换模式提问时**不带** `conversation_id`。旧脚本若在同一会话里切模式会被 409 拒绝，这是有意的（原来那样写会让「这条会话是什么方式」失去意义） |
-| v11 | 2026-12-05 | **破坏性变更**：`/v1/admin/reindex`（POST/GET）下线，重建改由运维脚本执行。**增量**：新增 `/v1/admin/documents`（列表 / 上传 / 删除，原始字节 + `X-Filename`，按 sha256 去重，20 MB 上限）；`/v1/admin/records` 的筛选从 `graph_path` 改为 `mode`（rag/graph/hybrid/agent），`limit` 默认 20 → 10，`summary` 改按状态与模式分桶、`gate_blocked` 只算真正被拦；异常日志新增级别语义（`warning` = 内容被拦）。**行为修正**：生成结果在链接不到实体时，会用语句里的实体名做一次自锚定，锚定成功不再加「仅供参考」 | 管理端前端需同步：重建卡片删除、记录页改按模式筛、新增文献页；`/v1/admin/reindex` 的调用方会拿到 404 |
+| v11 | 2026-12-05 | **破坏性变更**：`/v1/admin/reindex`（POST/GET）下线，重建改由运维脚本执行。**增量**：新增 `/v1/admin/documents`（列表 / 上传 / 删除，原始字节 + `X-Filename`，按 sha256 去重，20 MB 上限）；`/v1/admin/records` 的筛选从 `graph_path` 改为 `mode`（rag/graph/hybrid/agent），`limit` 默认 20 → 10，`summary` 保留图谱路径分桶并新增模式分桶、`gate_blocked` 只算真正被拦；异常日志新增级别语义（`warning` = 内容被拦）。**行为修正**：生成结果在链接不到实体时，会用语句里的实体名做一次自锚定，锚定成功不再加「仅供参考」 | 管理端前端需同步：重建卡片删除、记录页改按模式筛、新增文献页；`/v1/admin/reindex` 的调用方会拿到 404 |
+| v12 | 2026-12-06 | **行为修正**：事实护栏没过时不再一律整段拦截——先按护栏给出的原句逐句删除，保留可核实内容（`status=ok`、`degraded=true`、`meta.blocked=false`，正文或 `meta.notes` 说明「已隐藏 N 处无法在资料中核实的内容。」，文献证据照常给）；只有断言对不上任何句子、删完有效内容不足、或护栏没给出可定位原句（bare-false，`unsupported` 为空）时，才整段拦截（`insufficient` / 有图谱事实时 `degraded`，`meta.blocked=true`） | 客户端无需改字段；若按「`degraded=true` 就当整段不可信」处理，需改为读正文末尾说明并保留可核实部分 |
 
 ---
 
@@ -723,13 +727,13 @@ POST /v1/conversations {"title": "高血压用药"}
 
 | 编号 | 歧义 | 现状 | 影响 | 建议 |
 | --- | --- | --- | --- | --- |
-| A1 | `GET /` 的 `name` 含品牌字样 | 由 `APP_NAME` 控制 | 与"不出现机构名"可能冲突 | 前端不渲染；是否改配置待定 |
+| A1 | `GET /` 的 `name` 含品牌字样 | 已改为产品名「大健康 AI 智能问述平台」，不含机构名 | — | **已关闭**；前端不渲染该字段 |
 | A2 | 403 与 503 都被归一为 `http_error` | 见 1.4 | 前端无法区分"没权限"和"服务没起" | **v2 已部分解决**：401/403 现在有独立错误码；503 仍是 `http_error` |
 | A2' | `intent` 在顶层和 `meta` 双写 | 两者恒相同 | 冗余、易不一致 | 保留双写（兼容），文档声明"以顶层为准" |
 | A3 | `evidence.kind="model"` | 预留，永不返回 | 前端若按三值穷举会多一个死分支 | 前端只需处理 `graph` / `document` |
 | A4 | `status=error` 时 `evidence` 是否恒空 | 构造时未传，实际为空 | schema 未强制 | 文档声明恒空，新增测试固化 |
 | A5 | `route=hybrid` 实际不出现 | 见 2.3 | 前端若按 `route` 分支会漏 | **v1 修复**；v0 前端不要依赖 `hybrid` |
-| A6 | `/health` 的 `components` 键集合是否算契约 | 当前固定 4 个（`neo4j`/`milvus`/`bm25`/`llm`） | 新增探针会改变键集合 | 前端按字典遍历；**不承诺**键集合稳定 |
+| A6 | `/health` 的 `components` 键集合是否算契约 | 当前固定 5 个（`neo4j`/`milvus`/`bm25`/`embedding`/`llm`） | 新增探针会改变键集合 | 前端按字典遍历；**不承诺**键集合稳定 |
 | A7 | 500 与 422 的 `message` 文案是否对外承诺 | 现状固定 | 文案变更算不算破坏兼容 | 建议不承诺文案，只承诺 `code` |
 | A8 | `/v1/chat` 无鉴权、无限流 | **v2 已加登录**，限流仍未做 | 未登录不能再调用；但同一账号仍可无限刷 | 部署层加网关限流；契约层暂不加 |
 | A9 | 是否需要流式（SSE） | 无 | agent 模式 4–20 s，无进度反馈体验差 | 二期评估；本期用前端假进度 |

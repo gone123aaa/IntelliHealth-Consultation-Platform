@@ -117,7 +117,9 @@ def build_container(settings: Settings | None = None) -> Container:
         final_top_k=settings.final_topk,
         min_score=settings.retrieval_min_score,
     )
-    rag = RagAnswerService(retriever, llm, top_k=settings.final_topk)
+    rag = RagAnswerService(
+        retriever, llm, top_k=settings.final_topk, temperature=settings.rag_temperature
+    )
 
     classifier = IntentClassifier()
     agent = MultiHopAgent(
