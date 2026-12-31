@@ -1,7 +1,7 @@
 {
-  "dataset_version": "v1.2",
-  "note": "黄金集 v1.2 基线快照（2026-12-31）：online=0.60+BM25过线重排；raw=dense原始排序；bm25=对照。用法：rag-eval evaluate ... --baseline ../data/eval/rag_baseline.json",
-  "generated_at": "2026-12-31T18:06:52+08:00",
+  "dataset_version": "v1.3",
+  "note": "基线快照：用于 rag-eval evaluate --baseline 回归门禁",
+  "generated_at": "2026-12-31T19:07:44+08:00",
   "variants": {
     "online": {
       "count": 69,

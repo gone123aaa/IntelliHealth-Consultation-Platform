@@ -1,6 +1,6 @@
 {
-  "dataset_version": "v1.2",
-  "note": "RAG 检索召回率评测黄金集。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）；随后由另一模型实例做第二遍全文复核（79/79 通过，备注见 var/rag_eval/review_sheet.csv），建议发布前仍由人工抽查 10%。v1.2（2026-12-31，Context Recall 评测发现）：q056 相关块 f2d55a88-004-003 以「两者」回指、药物名在前一块，改为 f2d55a88-004-002（含 IL-17 中和抗体与 Ixekizumab 名称及 Collagen-I 结果）。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
+  "dataset_version": "v1.3",
+  "note": "RAG 检索召回率评测黄金集。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）；随后由另一模型实例做第二遍全文复核（79/79 通过，备注见 var/rag_eval/review_sheet.csv），建议发布前仍由人工抽查 10%。v1.2（2026-12-31，Context Recall 评测发现）：q056 相关块 f2d55a88-004-003 以「两者」回指、药物名在前一块，改为 f2d55a88-004-002（含 IL-17 中和抗体与 Ixekizumab 名称及 Collagen-I 结果）。v1.3（2026-12-31，抽查留档备注）：q007 题型由「关键词」改为「简单事实」（完整问句，非关键词式问法），仅影响分组统计，不影响整体指标。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
   "corpus_fingerprint": {
     "collection": "xinglin_chunks",
     "chunk_count": 791,
@@ -69,7 +69,7 @@
       "question": "SGLT-2抑制剂的核心潜在不良反应包括哪些？",
       "relevant_chunk_ids": ["0f8c7aa0-005-001"],
       "answerable": true,
-      "category": "关键词",
+      "category": "简单事实",
       "topic": "BMJ 2型糖尿病指南解读",
       "reference": "生殖道感染、酮症酸中毒和下肢截肢事件。"
     },
