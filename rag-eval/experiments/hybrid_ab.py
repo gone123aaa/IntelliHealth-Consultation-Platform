@@ -148,7 +148,7 @@ def main() -> int:
         return "—" if v is None else f"{v:.3f}"
 
     lines = [
-        "# 混合检索离线对照实验（黄金集 v1.1）",
+        f"# 混合检索离线对照实验（黄金集 {golden.dataset_version}）",
         "",
         f"- 数据：{len(answerable)} 道可答题 + {len(unanswerable)} 道无答案题",
         f"- 候选池：dense top{RECALL_N} × bm25 top{RECALL_N}；输出 top{TOP_K}；RRF k={RRF_K}",

@@ -159,7 +159,7 @@ def main() -> int:
     base_cats, rew_cats = cat_stats(base_rows), cat_stats(rewrite_rows)
 
     lines = [
-        "# 查询改写离线对照实验（黄金集 v1.1）",
+        f"# 查询改写离线对照实验（黄金集 {golden.dataset_version}）",
         "",
         f"- 数据：{base['count']} 道可答题 + {base['no_answer_hit_rate'] is not None and '10' or '0'} 道无答案题",
         f"- 检索配置：min_score={settings.retrieval_min_score}、lexical_rerank={settings.retrieval_lexical_rerank}、"

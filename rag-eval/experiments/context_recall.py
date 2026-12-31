@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     zero = [r for r in ok_records if r["context_recall"] == 0.0]
 
     lines = [
-        "# 第二层评测：Context Recall（LLM Judge，黄金集 v1.1）",
+        f"# 第二层评测：Context Recall（LLM Judge，黄金集 {golden.dataset_version}）",
         "",
         f"- 裁判模型：{settings.llm_model}（temperature=0，max_tokens=1024）",
         f"- 检索上下文：线上配置 min_score={settings.retrieval_min_score}、lexical_rerank={settings.retrieval_lexical_rerank}、"
