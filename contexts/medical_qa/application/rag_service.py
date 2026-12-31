@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import replace
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 from contexts.medical_qa.application.context import transcript
 from contexts.medical_qa.domain.errors import DomainError
@@ -26,6 +26,7 @@ from contexts.medical_qa.domain.guardrail.filter import filter_unsupported, note
 from contexts.medical_qa.domain.model import (
     Answer,
     AnswerStatus,
+    DocumentChunk,
     DocumentHit,
     Evidence,
     EvidenceKind,
@@ -91,6 +92,7 @@ class RagAnswerService:
         evidence_limit: int = 3,
         guardrail: FactGuardrail | None = None,
         temperature: float = 0.2,
+        neighbor_lookup: Callable[[str], Sequence[DocumentChunk]] | None = None,
     ) -> None:
         """初始化开放式问答用例。
 
@@ -102,6 +104,8 @@ class RagAnswerService:
             guardrail: 事实护栏；不传则用当前模型新建一个。
             temperature: 生成温度。0 表示可复现——护栏判定用的就是 0，
                 两边不同温会导致「同一句这次被拦、下次放行」。
+            neighbor_lookup: 可选，chunk_id → 相邻文本块列表（small-to-big 扩展）；
+                None 表示不扩展参考资料。
         """
         self._retriever = retriever
         self._llm = llm
@@ -109,6 +113,7 @@ class RagAnswerService:
         self._evidence_limit = evidence_limit
         self._guardrail = guardrail or FactGuardrail(llm)
         self._temperature = temperature
+        self._neighbor_lookup = neighbor_lookup
 
     def answer(self, question: str, history: Sequence[tuple[str, str]] = ()) -> Answer:
         """回答一个开放式问题。
@@ -170,7 +175,12 @@ class RagAnswerService:
                 started_llm = time.perf_counter()
                 text = self._llm.complete(
                     RAG_SYSTEM,
-                    build_user_prompt(question, hits, history=transcript_text),
+                    build_user_prompt(
+                        question,
+                        hits,
+                        history=transcript_text,
+                        neighbors=self._neighbors_for(hits),
+                    ),
                     temperature=self._temperature,
                 )
                 generate_ms = _ms(started_llm)
@@ -248,6 +258,39 @@ class RagAnswerService:
         )
 
     # --- 内部 ---
+    def _neighbors_for(self, hits: Sequence[DocumentHit]) -> dict[str, list[DocumentChunk]]:
+        """为每个命中块收集相邻块（small-to-big），供提示词拼装使用。
+
+        跳过已经是命中的块（它们有自己的 [n] 编号），同一邻块不重复附加；
+        邻块查询失败时静默忽略，不影响正常回答。
+
+        Args:
+            hits: 本次命中的文献块。
+
+        Returns:
+            中心块 ID → 需要附加的相邻块列表。
+        """
+        if self._neighbor_lookup is None:
+            return {}
+        hit_ids = {hit.chunk.chunk_id for hit in hits}
+        seen: set[str] = set()
+        result: dict[str, list[DocumentChunk]] = {}
+        for hit in hits:
+            try:
+                candidates = self._neighbor_lookup(hit.chunk.chunk_id)
+            except Exception:
+                logger.warning("neighbor lookup failed for %s", hit.chunk.chunk_id, exc_info=True)
+                candidates = ()
+            picked: list[DocumentChunk] = []
+            for chunk in candidates or ():
+                if chunk.chunk_id in hit_ids or chunk.chunk_id in seen:
+                    continue
+                seen.add(chunk.chunk_id)
+                picked.append(chunk)
+            if picked:
+                result[hit.chunk.chunk_id] = picked
+        return result
+
     def _apply_checks(
         self,
         text: str,
@@ -283,7 +326,13 @@ class RagAnswerService:
         if not check_grounding:
             return text, None, _ms(started)
         try:
-            report = self._guardrail.check(text, "\n\n".join(hit.chunk.text for hit in hits))
+            neighbors = self._neighbors_for(hits)
+            context_parts: list[str] = []
+            for hit in hits:
+                context_parts.append(hit.chunk.text)
+                for neighbor in neighbors.get(hit.chunk.chunk_id, ()):
+                    context_parts.append(neighbor.text)
+            report = self._guardrail.check(text, "\n\n".join(context_parts))
         except Exception:
             # 护栏自身出问题也不能把这次问答带走：放行，但必须留痕
             logger.warning("grounding check failed", exc_info=True)

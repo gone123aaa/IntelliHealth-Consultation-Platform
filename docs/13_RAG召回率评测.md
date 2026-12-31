@@ -214,6 +214,27 @@ q039 66.7%、q051 75%。解读：
 - **q056 暴露标注问题**：相关块 `004-003` 用「两者」回指，药物名在 `004-002`——已在 v1.2 把 q056 相关块
   改为 `f2d55a88-004-002`；但现行检索 top-6 仍未召回该块，Context Recall 仍为 33.3%，属检索待优化项。
 
+### 5.8 邻块扩展（small-to-big）实验与上线（2026-12-31）
+
+脚本：`rag-eval/experiments/context_recall.py --expand-neighbors`；报告：`var/rag_eval/context_recall_neighbors.md`
++ `context_recall_neighbors_detail.json`。做法：每个 top-6 命中块附带同一文献阅读序前后各一块（去重），再让裁判按同一口径判 Context Recall。
+
+| 指标 | 现行 top-6 | top-6 + 邻块扩展 |
+|---|---:|---:|
+| Context Recall（宏平均） | 92.6% | **95.2%（+2.6pp）** |
+| 全量覆盖题数 | 61/69 | **65/69** |
+| 部分覆盖 / 零覆盖 | 5 / 3 | 1 / 3 |
+
+修复：q011 50%→100%、q035 62.5%→100%、q039 66.7%→100%、q051 75%→100%、q056 33.3%→66.7%；
+剩余 q046/q057/q058 零覆盖（召回 top-6 里没有相关块）。
+
+**已落到线上 rag 提示词**：`config.retrieval_expand_neighbors`（默认开）→ `Bm25Index.neighbors()` 按阅读序找前后邻块
+→ `RagAnswerService` 为每个命中收集邻块（跳过已是命中的块、去重、查询失败静默忽略）→ `build_context` 在命中块下方附
+`↳ 相邻段落（第X页）：…`（邻块各截 200 字，不新增引用编号，证据卡片与引用映射不变）；事实护栏的核对上下文同步纳入邻块。
+单测：`tests/test_bm25_index.py`（邻块顺序）、`tests/test_rag_service.py`（提示词含邻块、护栏上下文含邻块、去重、失败忽略）；
+端到端冒烟 `eval_modes rag --limit 2` 降级率 0%。
+注意：Context Recall 实验按完整块文本评测，线上 `build_context` 每块截断 300 字（邻块 200 字），实际线上上下文更短。
+
 ## 6. 发现与待办
 
 1. 现行线上剩余 7 题未满分：q011（跨块）、q034、q035、q046、q051、q057、q058；其中 q046/q058 在 0.55 下可召回，
@@ -221,7 +242,8 @@ q039 66.7%、q051 75%。解读：
 2. 黄金集 v1.2 已完成两遍复核（v1.1 复核 79/79 通过，v1.2 仅修 q056 相关块），可作为回归基准；发布前建议仍由人工抽查 10% 留档。
 3. 查询改写实验（§5.6）未达预期，不建议全量启用；Context Recall（§5.7）已跑通，可作为第二层常规评测。
 4. v1.2 后 bm25 对照组在 q056 上不再满分（top10 未含 `004-002`），其余指标不变。
-5. 下一步可选：针对模糊口语的按需改写；针对 q056 同类的块边界/回指切块问题做优化；人工抽查 10% 后合并分支。
+5. 邻块扩展已在 rag 提示词上线（§5.8），Context Recall 宏平均 92.6%→95.2%；检索层基线（Recall@K）不受影响。
+6. 下一步可选：针对模糊口语的按需改写；人工抽查 10% 后合并分支；后续可把截断口径同步进 Context Recall 实验脚本。
 
 ## 8. CI 与回归门禁（2026-12-31）
 
@@ -250,5 +272,6 @@ q039 66.7%、q051 75%。解读：
 | `var/rag_eval/hybrid_ab.md` | 混合检索离线对照实验报告 |
 | `var/rag_eval/query_rewrite_ab.md` · `query_rewrites.json` | 查询改写对照实验报告与改写缓存 |
 | `var/rag_eval/context_recall.md` · `context_recall_detail.json` | 第二层 Context Recall 报告与逐题事实明细 |
+| `var/rag_eval/context_recall_neighbors.md` · `context_recall_neighbors_detail.json` | 邻块扩展（small-to-big）Context Recall 对照报告 |
 | `var/rag_eval/xinglin_v1.0/` · `xinglin_v1.1_dense/` · `xinglin_v1.1/` | v1.0 / v1.1 归档（对比用） |
 | `var/rag_eval/review_sheet.csv` · `review_sheet.md` | 复核清单（79 题，含相关块全文；结论已填：全部通过，附 14 条备注） |

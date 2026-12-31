@@ -11,9 +11,9 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Mapping, Sequence
 
-from contexts.medical_qa.domain.model import DocumentHit
+from contexts.medical_qa.domain.model import DocumentChunk, DocumentHit
 
 # 系统提示词：限定只依据资料、必须带 [n] 引用、不得下诊断结论
 RAG_SYSTEM = """你是大健康知识问答助手，服务对象是健康咨询人员。请严格依据【参考资料】回答。
@@ -35,12 +35,21 @@ INSUFFICIENT_ANSWER = (
 )
 
 
-def build_context(hits: Sequence[DocumentHit], *, max_chars: int = 300) -> str:
+def build_context(
+    hits: Sequence[DocumentHit],
+    *,
+    max_chars: int = 300,
+    neighbors: Mapping[str, Sequence[DocumentChunk]] | None = None,
+    neighbor_max_chars: int = 200,
+) -> str:
     """把召回结果拼成带编号的参考资料。
 
     Args:
         hits: 召回结果，顺序决定编号 [1]、[2]…
         max_chars: 每条资料保留的最大字符数，超出部分以「…」结尾。
+        neighbors: 可选，中心块 ID → 相邻块列表（small-to-big 扩展）；相邻块文本
+            附在对应编号块之后，不新增引用编号。
+        neighbor_max_chars: 每条相邻片段保留的最大字符数。
 
     Returns:
         多行参考资料文本；hits 为空时返回空串。
@@ -52,6 +61,11 @@ def build_context(hits: Sequence[DocumentHit], *, max_chars: int = 300) -> str:
             text = text[:max_chars].rstrip() + "…"
         source = hit.chunk.title or hit.chunk.source
         lines.append(f"[{index}]（{source}，第{hit.chunk.page}页）{text}")
+        for neighbor in (neighbors or {}).get(hit.chunk.chunk_id, ()) or ():
+            extra = neighbor.text.strip().replace("\n", " ")
+            if len(extra) > neighbor_max_chars:
+                extra = extra[:neighbor_max_chars].rstrip() + "…"
+            lines.append(f"    ↳ 相邻段落（第{neighbor.page}页）：{extra}")
     return "\n".join(lines)
 
 
@@ -60,6 +74,7 @@ def build_user_prompt(
     hits: Sequence[DocumentHit],
     *,
     history: str = "",
+    neighbors: Mapping[str, Sequence[DocumentChunk]] | None = None,
 ) -> str:
     """拼装完整的用户提示词。
 
@@ -67,9 +82,13 @@ def build_user_prompt(
         question: 用户原始问题（有上文时是改写后的版本）。
         hits: 召回结果。
         history: 最近几轮对话的紧凑文本；空串表示单轮。
+        neighbors: 可选，中心块 ID → 相邻块列表。
 
     Returns:
         含【对话上文】【参考资料】与【问题】的提示词文本。
     """
     context = f"【对话上文】\n{history}\n\n" if history else ""
-    return f"{context}【参考资料】\n{build_context(hits)}\n\n【问题】{question}\n\n请给出回答："
+    return (
+        f"{context}【参考资料】\n{build_context(hits, neighbors=neighbors)}"
+        f"\n\n【问题】{question}\n\n请给出回答："
+    )

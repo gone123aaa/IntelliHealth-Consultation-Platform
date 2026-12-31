@@ -119,7 +119,11 @@ def build_container(settings: Settings | None = None) -> Container:
         lexical_rerank=settings.retrieval_lexical_rerank,
     )
     rag = RagAnswerService(
-        retriever, llm, top_k=settings.final_topk, temperature=settings.rag_temperature
+        retriever,
+        llm,
+        top_k=settings.final_topk,
+        temperature=settings.rag_temperature,
+        neighbor_lookup=bm25.neighbors if settings.retrieval_expand_neighbors else None,
     )
 
     classifier = IntentClassifier()

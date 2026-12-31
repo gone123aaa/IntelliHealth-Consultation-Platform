@@ -62,6 +62,7 @@ class Bm25Index(LexicalPort):
         _chunks: 文档块列表。
         _tokens: 与 _chunks 对应的词项列表。
         _bm25: BM25Okapi 实例。
+        _neighbors: chunk_id → 阅读序前后相邻块（同来源），用于 small-to-big 上下文扩展。
         _lock: 读写锁（可重入：search 持锁时仍会调用 ensure_loaded）。
         _loaded: 是否已加载。
     """
@@ -75,6 +76,7 @@ class Bm25Index(LexicalPort):
         self._path = path
         self._chunks: list[DocumentChunk] = []
         self._tokens: list[list[str]] = []
+        self._neighbors: dict[str, list[DocumentChunk]] = {}
         self._bm25 = None
         self._lock = threading.RLock()
         self._loaded = False
@@ -98,6 +100,7 @@ class Bm25Index(LexicalPort):
             self._chunks = list(chunks)
             self._tokens = tokens
             self._bm25 = bm25
+            self._rebuild_neighbors()
             self._loaded = True
             self._save()
             return len(self._chunks)
@@ -152,6 +155,7 @@ class Bm25Index(LexicalPort):
         self._chunks = chunks
         self._tokens = tokens
         self._bm25 = bm25
+        self._rebuild_neighbors()
         self._loaded = True
 
     def reload(self) -> int:
@@ -229,12 +233,49 @@ class Bm25Index(LexicalPort):
                 return 0
             return len(self._chunks)
 
+    def _rebuild_neighbors(self) -> None:
+        """按阅读序（来源、页码、块序号）建立前后邻块表。"""
+
+        def sort_key(chunk: DocumentChunk) -> tuple:
+            tail = chunk.chunk_id.rsplit("-", 2)
+            page = int(tail[-2]) if len(tail) == 3 and tail[-2].isdigit() else 0
+            seq = int(tail[-1]) if len(tail) == 3 and tail[-1].isdigit() else 0
+            return (chunk.source, page, seq, chunk.chunk_id)
+
+        ordered = sorted(self._chunks, key=sort_key)
+        neighbors: dict[str, list[DocumentChunk]] = {}
+        for index, chunk in enumerate(ordered):
+            pair: list[DocumentChunk] = []
+            if index > 0 and ordered[index - 1].source == chunk.source:
+                pair.append(ordered[index - 1])
+            if index + 1 < len(ordered) and ordered[index + 1].source == chunk.source:
+                pair.append(ordered[index + 1])
+            neighbors[chunk.chunk_id] = pair
+        self._neighbors = neighbors
+
+    def neighbors(self, chunk_id: str) -> list[DocumentChunk]:
+        """返回同来源阅读序上前后相邻的文本块（small-to-big 用）。
+
+        Args:
+            chunk_id: 中心块 ID。
+
+        Returns:
+            相邻块列表（前一块、后一块，可能缺一个或为空）。
+
+        Raises:
+            VectorUnavailableError: 索引文件缺失或损坏（由 ensure_loaded 抛出）。
+        """
+        with self._lock:
+            self.ensure_loaded()
+            return list(self._neighbors.get(chunk_id, []))
+
     def clear(self) -> None:
         """清空内存状态并删除索引文件。"""
         with self._lock:
             self._chunks = []
             self._tokens = []
             self._bm25 = None
+            self._neighbors = {}
             self._loaded = True
             if self._path.exists():
                 self._path.unlink()

@@ -113,12 +113,49 @@ def judge_item(
     return None, last_error
 
 
+def _load_neighbor_index() -> tuple[dict[str, tuple[str | None, str | None]], dict[str, str]]:
+    """从 BM25 索引块清单构造阅读序邻块表与全文表。"""
+    index_path = PROJECT_ROOT / "var" / "bm25_index.json"
+    payload = json.loads(index_path.read_text(encoding="utf-8"))
+    chunks = payload["chunks"]
+
+    def sort_key(chunk: dict) -> tuple:
+        cid = str(chunk.get("chunk_id", ""))
+        tail = cid.rsplit("-", 2)
+        page = int(tail[-2]) if len(tail) == 3 and tail[-2].isdigit() else 0
+        seq = int(tail[-1]) if len(tail) == 3 and tail[-1].isdigit() else 0
+        return (chunk.get("source", ""), page, seq, cid)
+
+    ordered = sorted(chunks, key=sort_key)
+    texts = {str(c["chunk_id"]): " ".join(str(c.get("text", "")).split()) for c in chunks}
+    neighbors: dict[str, tuple[str | None, str | None]] = {}
+    for i, chunk in enumerate(ordered):
+        cid = str(chunk["chunk_id"])
+        src = chunk.get("source", "")
+        prev_id = ordered[i - 1]["chunk_id"] if i > 0 and ordered[i - 1].get("source", "") == src else None
+        next_id = (
+            ordered[i + 1]["chunk_id"]
+            if i + 1 < len(ordered) and ordered[i + 1].get("source", "") == src
+            else None
+        )
+        neighbors[cid] = (prev_id, next_id)
+    return neighbors, texts
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="第二层 Context Recall（LLM Judge）评测")
     parser.add_argument("--top-k", type=int, default=None, help="上下文条数，默认取 settings.final_topk(6)")
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 道可答题（调试）")
     parser.add_argument("--refresh", action="store_true", help="忽略缓存重新调用裁判")
+    parser.add_argument(
+        "--expand-neighbors",
+        action="store_true",
+        help="small-to-big：每个命中块附带阅读序前后各一块（去重），比较 Context Recall",
+    )
     args = parser.parse_args(argv)
+    suffix = "_neighbors" if args.expand_neighbors else ""
+    out_path = OUT_PATH.with_name(f"context_recall{suffix}.md")
+    detail_path = DETAIL_PATH.with_name(f"context_recall{suffix}_detail.json")
 
     from contexts.medical_qa.domain.rag.retriever import HybridRetriever
     from contexts.medical_qa.infrastructure.bm25_index import Bm25Index
@@ -155,6 +192,11 @@ def main(argv: list[str] | None = None) -> int:
         lexical_rerank=settings.retrieval_lexical_rerank,
     )
 
+    neighbor_map: dict[str, tuple[str | None, str | None]] = {}
+    chunk_texts: dict[str, str] = {}
+    if args.expand_neighbors:
+        neighbor_map, chunk_texts = _load_neighbor_index()
+
     records: list[dict] = []
     new_calls = 0
     for index, item in enumerate(items, 1):
@@ -165,6 +207,16 @@ def main(argv: list[str] | None = None) -> int:
             hits = []
             print(f"  retrieval failed {item.id}: {exc}", flush=True)
         contexts = [(h.chunk.chunk_id, " ".join(h.chunk.text.split())) for h in hits]
+        if args.expand_neighbors:
+            seen = {cid for cid, _ in contexts}
+            extra: list[tuple[str, str]] = []
+            for cid, _ in contexts:
+                prev_id, next_id = neighbor_map.get(cid, (None, None))
+                for nid in (prev_id, next_id):
+                    if nid and nid not in seen and nid in chunk_texts:
+                        seen.add(nid)
+                        extra.append((nid, chunk_texts[nid]))
+            contexts = contexts + extra
         key = _cache_key(item.question, item.reference, contexts)
         cached = None if args.refresh else cache.get(key)
         if cached is not None:
@@ -223,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
         f"- 裁判模型：{settings.llm_model}（temperature=0，max_tokens=1024）",
         f"- 检索上下文：线上配置 min_score={settings.retrieval_min_score}、lexical_rerank={settings.retrieval_lexical_rerank}、"
         f"top_k={top_k}（与喂给大模型的条数一致）",
+        f"- 邻块扩展：{'开（每个命中块附带阅读序前后各一块，去重）' if args.expand_neighbors else '关'}",
         f"- 题数：{len(records)}（可答题），成功判分 {len(ok_records)}，失败 {len(errors)}；本次新调用裁判 {new_calls} 次",
         "",
         "## 总体",
@@ -262,8 +315,8 @@ def main(argv: list[str] | None = None) -> int:
         for r in errors:
             lines.append(f"- {r['id']}: {r['error']}")
 
-    OUT_PATH.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-    DETAIL_PATH.write_text(
+    out_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    detail_path.write_text(
         json.dumps(
             {
                 "config": {
@@ -271,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                     "min_score": settings.retrieval_min_score,
                     "lexical_rerank": settings.retrieval_lexical_rerank,
                     "top_k": top_k,
+                    "expand_neighbors": bool(args.expand_neighbors),
                     "dataset_version": golden.dataset_version,
                 },
                 "overall": {
@@ -290,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
     print("\n".join(lines))
-    print(f"\nwritten: {OUT_PATH}")
+    print(f"\nwritten: {out_path}")
     try:
         if getattr(vector, "_client", None) is not None:
             vector._client.close()  # noqa: SLF001

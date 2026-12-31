@@ -83,7 +83,7 @@ RagAnswerService.answer()：rag 的用例，负责「检索 → 生成 → 核�
 HybridRetriever.retrieve()：问句也变成 1024 维向量，在 Milvus 里找最像的 20 块
    │ 低于阈值 0.60 的丢掉；过线候选按 BM25 排名重排，取前 6 块；BM25 同时负责向量路抛错时兜底
    ▼
-build_user_prompt()：把 6 块拼成带编号的资料区 [1]…[6]，再附上问题和「必须标引用」的要求
+build_user_prompt()：把 6 块拼成带编号的资料区 [1]…[6]，每块附阅读序前后邻块（small-to-big，`RETRIEVAL_EXPAND_NEIGHBORS`），再附上问题和「必须标引用」的要求
    │
    ▼
 LLM.complete(temperature=0.2)：让模型只依据这 6 块写答案
@@ -299,6 +299,7 @@ BM25 重排不可用时静默保持 dense 原顺序，不标记降级。`lexical
 【对话上文】            ← 只有多轮时才有，来自 transcript()
 【参考资料】
 [1]（来源标题，第x页）正文…        ← 每条截 300 字，超出加「…」
+    ↳ 相邻段落（第x页）邻块正文…    ← small-to-big：阅读序前后邻块，各截 200 字，不新增编号
 [2]（…）
 【问题】<resolved 问句>
 
@@ -306,6 +307,11 @@ BM25 重排不可用时静默保持 dense 原顺序，不标记降级。`lexical
 ```
 
 编号就是 `hits` 的顺序，也就是相似度降序——**`[1]` 是语义最相关的那一块**。
+
+**邻块扩展（2026-12-31 起）**：`Bm25Index.neighbors()` 按（来源、页码、块序号）找前后相邻块；
+`RagAnswerService` 为每个命中附加邻块（跳过已是命中的块、去重、查询失败静默忽略），
+证据卡片与 `[n]` 引用映射不变；事实护栏的核对上下文同步纳入邻块，避免模型引用邻块内容被误判无依据。
+开关 `RETRIEVAL_EXPAND_NEIGHBORS`（默认开）。黄金集 v1.2 实验：Context Recall 92.6%→95.2%（见 `docs/13` §5.8）。
 
 ### 3.5 生成
 

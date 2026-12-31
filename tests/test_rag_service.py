@@ -245,3 +245,76 @@ def test_grounding_check_crash_does_not_block(monkeypatch):
     assert "已核实" not in answer.text
     assert "checker exploded" not in answer.text
 
+
+
+# --- small-to-big 邻块扩展 ---
+from contexts.medical_qa.domain.rag.prompt import build_user_prompt
+
+
+def _neighbor() -> DocumentChunk:
+    return DocumentChunk(
+        chunk_id="c0", text="相邻块内容：每日食盐不超过五克。", source="doc.pdf", page=1, title="高血压管理"
+    )
+
+
+def test_build_user_prompt_with_neighbors():
+    hit = make_hit("c1")
+    prompt = build_user_prompt("怎么限盐", [hit], neighbors={"c1": [_neighbor()]})
+    assert "相邻段落（第1页）" in prompt
+    assert "相邻块内容" in prompt
+
+
+def test_rag_prompt_includes_neighbors_and_keeps_evidence():
+    llm = FakeLLM("限制食盐[1]。")
+    service = RagAnswerService(StubRetriever([make_hit("c1")]), llm, neighbor_lookup=lambda cid: [_neighbor()])
+    answer = service.answer("怎么限盐")
+    assert "相邻块内容" in llm.prompts[0][1]
+    assert "第2页" in answer.evidence[0].detail
+
+
+def test_neighbor_equal_to_hit_is_skipped():
+    hit1, hit2 = make_hit("c1"), make_hit("c2")
+    dup1 = DocumentChunk(chunk_id="c1", text="邻居1", source="doc.pdf", page=1)
+    dup2 = DocumentChunk(chunk_id="c2", text="邻居2", source="doc.pdf", page=1)
+    llm = FakeLLM("回答[1]。")
+    service = RagAnswerService(
+        StubRetriever([hit1, hit2]), llm, neighbor_lookup=lambda cid: [dup1, dup2]
+    )
+    service.answer("问题")
+    assert "相邻段落" not in llm.prompts[0][1]
+
+
+def test_neighbor_lookup_failure_is_ignored():
+    def boom(chunk_id: str):
+        raise RuntimeError("boom")
+
+    llm = FakeLLM("回答[1]。")
+    service = RagAnswerService(StubRetriever([make_hit()]), llm, neighbor_lookup=boom)
+    answer = service.answer("问题")
+    assert answer.status is AnswerStatus.OK
+
+
+def test_guardrail_context_includes_neighbors():
+    class SpyGuardrail:
+        def __init__(self):
+            self.contexts: list[str] = []
+
+        def check(self, text, context):
+            self.contexts.append(context)
+
+            class Report:
+                failed_to_check = False
+                failure_note = None
+                blocked = False
+
+            return Report()
+
+    spy = SpyGuardrail()
+    llm = FakeLLM("回答[1]。")
+    service = RagAnswerService(
+        StubRetriever([make_hit("c1")]), llm, guardrail=spy, neighbor_lookup=lambda cid: [_neighbor()]
+    )
+    answer = service.answer("问题")
+    assert answer.status is AnswerStatus.OK
+    assert len(spy.contexts) == 1
+    assert "相邻块内容" in spy.contexts[0]

@@ -101,6 +101,9 @@ class Settings(BaseSettings):
     # 过线重排：dense 阈值过滤后的候选再用 BM25 排名做 RRF 重排（不引入新候选）。
     # 2026-12-31 黄金集 v1.1 对照实验：Recall@6 80.4%→90.6%，无声答案题行为不变。
     retrieval_lexical_rerank: bool = True
+    # small-to-big 上下文扩展：rag 提示词里为每个命中块附带阅读序前后邻块（不新增引用编号）。
+    # 2026-12-31 黄金集 v1.2 实验：Context Recall 92.6%→95.2%，全量覆盖 61→65/69。
+    retrieval_expand_neighbors: bool = True
 
     # --- 会话 ---
     conversation_max_messages: int = 50   # 单会话消息上限（一问一答算两条）

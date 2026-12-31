@@ -47,3 +47,21 @@ def test_reload_missing_file_keeps_old_state(tmp_path: Path):
         index.reload()
     # 失败不能把已经在用的索引清空
     assert index.count() == 1
+
+
+def test_neighbors_follow_reading_order(tmp_path: Path):
+    """邻块表按同一来源的（页码，块序号）排序，首尾块只有一个邻居。"""
+    path = tmp_path / "bm25.json"
+    index = Bm25Index(path)
+    chunks = [
+        DocumentChunk(chunk_id="doc-001-000", text="第一块", source="a.pdf", page=1),
+        DocumentChunk(chunk_id="doc-001-001", text="第二块", source="a.pdf", page=1),
+        DocumentChunk(chunk_id="doc-002-000", text="第三块", source="a.pdf", page=2),
+        DocumentChunk(chunk_id="other-001-000", text="别的文件", source="b.pdf", page=1),
+    ]
+    index.build(chunks)
+    assert [c.chunk_id for c in index.neighbors("doc-001-000")] == ["doc-001-001"]
+    assert [c.chunk_id for c in index.neighbors("doc-001-001")] == ["doc-001-000", "doc-002-000"]
+    assert [c.chunk_id for c in index.neighbors("doc-002-000")] == ["doc-001-001"]
+    assert [c.chunk_id for c in index.neighbors("other-001-000")] == []
+    assert index.neighbors("not-exists") == []
