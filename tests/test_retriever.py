@@ -53,7 +53,7 @@ def test_rrf_keeps_scores():
 
 
 def test_dense_only_ignores_lexical_results():
-    """正常路径只走向量路：BM25 结果不参与融合（2026-12-03 起）。"""
+    """BM25 不引入新候选：dense 过线集合之外的块不会因 BM25 命中出现。"""
     lexical = FakeLexical([make_hit(text="关键词结果", chunk_id="b1")])
     vector = FakeVector([make_hit(text="向量结果", chunk_id="v1")])
     retriever = HybridRetriever(FakeEmbedding(), vector, lexical, final_top_k=5)
@@ -62,8 +62,31 @@ def test_dense_only_ignores_lexical_results():
     assert hits[0].retriever == "dense"
 
 
-def test_lexical_is_not_queried_when_dense_works():
-    """关键词路是兜底，不是常态：向量路正常时不该被调用。"""
+def test_lexical_rerank_reorders_kept_candidates():
+    """过线候选按 RRF(dense 排名 + BM25 排名) 重排，保留 dense 原始分。"""
+    dense = [
+        hit("a", score=0.9, dense_score=0.9),
+        hit("b", score=0.8, dense_score=0.8),
+        hit("c", score=0.7, dense_score=0.7),
+    ]
+    lexical = FakeLexical([hit("c", score=5.0, retriever="bm25", bm25_score=5.0)])
+    retriever = HybridRetriever(FakeEmbedding(), FakeVector(dense), lexical, final_top_k=5)
+    hits = retriever.search("高血压")
+    assert [h.chunk.chunk_id for h in hits] == ["c", "a", "b"]
+    assert all(h.retriever == "dense" for h in hits)
+    assert hits[0].score == 0.7
+
+
+def test_lexical_rerank_keeps_threshold_gate():
+    """低于阈值的候选即使 BM25 排第一也不进入结果。"""
+    dense = [hit("keep", score=0.7, dense_score=0.7), hit("drop", score=0.4, dense_score=0.4)]
+    lexical = FakeLexical([hit("drop", retriever="bm25"), hit("keep", retriever="bm25")])
+    retriever = HybridRetriever(FakeEmbedding(), FakeVector(dense), lexical, final_top_k=5)
+    assert [h.chunk.chunk_id for h in retriever.search("高血压")] == ["keep"]
+
+
+def test_lexical_rerank_disabled_does_not_query_bm25():
+    """关闭 lexical_rerank 时回到纯 dense 顺序，且不调用 BM25。"""
 
     class SpyLexical(FakeLexical):
         def __init__(self, hits=()):
@@ -75,9 +98,21 @@ def test_lexical_is_not_queried_when_dense_works():
             return super().search(query, top_k)
 
     spy = SpyLexical([make_hit(chunk_id="b1")])
-    retriever = HybridRetriever(FakeEmbedding(), FakeVector([make_hit(chunk_id="v1")]), spy)
+    retriever = HybridRetriever(
+        FakeEmbedding(), FakeVector([make_hit(chunk_id="v1")]), spy, lexical_rerank=False
+    )
     retriever.search("高血压")
     assert spy.calls == 0
+
+
+def test_lexical_rerank_failure_keeps_dense_order():
+    """重排时 BM25 挂了：保持 dense 顺序，不标记降级（dense 本身正常）。"""
+    dense = [hit("a", score=0.9, dense_score=0.9), hit("b", score=0.8, dense_score=0.8)]
+    retriever = HybridRetriever(FakeEmbedding(), FakeVector(dense), BrokenLexical(), final_top_k=5)
+    result = retriever.retrieve("高血压")
+    assert [h.chunk.chunk_id for h in result.hits] == ["a", "b"]
+    assert result.failed == ()
+    assert result.degraded is False
 
 
 def test_chunks_below_threshold_are_dropped():

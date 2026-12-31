@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     # 相似度阈值：低于它的文献片段直接丢弃。绝对值随语料与模型变化，换语料要重测。
     # 当前 0.55 是在 1277 块语料上实测（库内最低 0.485、库外最高 0.534）得到的起点。
     retrieval_min_score: float = 0.55
+    # 过线重排：dense 阈值过滤后的候选再用 BM25 排名做 RRF 重排（不引入新候选）。
+    # 2026-12-31 黄金集 v1.1 对照实验：Recall@6 80.4%→90.6%，无声答案题行为不变。
+    retrieval_lexical_rerank: bool = True
 
     # --- 会话 ---
     conversation_max_messages: int = 50   # 单会话消息上限（一问一答算两条）

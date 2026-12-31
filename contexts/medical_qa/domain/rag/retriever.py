@@ -1,21 +1,25 @@
-"""文献检索：dense 单路 + 相似度阈值，BM25 只做故障兜底。
+"""文献检索：dense 阈值把关 + BM25 重排过线候选；BM25 仍负责向量路故障兜底。
 
 职责：
 - 用向量相似度召回文献，低于阈值的片段直接丢弃——「不相关」比「凑满 top-k」重要。
+- 过线候选可再按 RRF(dense 排名 + BM25 排名) 重排（`lexical_rerank`）：阈值仍由 dense
+  绝对分数把关，BM25 只调整过线候选的顺序，**不引入新候选**，所以无答案题行为不变。
 - 向量路故障时退回 BM25 关键词检索，并把「哪一路挂了」作为结果的一部分返回，
   上层据此写 `notes`、置 `degraded`。
 - 两路都失败时 `search()` 抛 `VectorUnavailableError`：**服务故障不等于没有资料**，
   必须在返回给用户的结论上区分开（需求 12.2）。
 
-设计取舍（2026-12-03 调整，依据客户《项目开发指导（第2版）》的测评章节）：
-- 原来的 dense + BM25 → RRF 融合无法设阈值：RRF 分数是排名的倒数之和，只表示「谁靠前」，
-  不表示「有多相关」。要过滤无关片段，只能用能解释成语义相似度的 dense 分数。
-- 因此正常路径**只走 dense**，BM25 索引继续建、继续维护，但只在向量路故障时兜底。
-- 阈值是语料相关的绝对分，换语料/换模型要重测（当前 0.55 是在 1277 块语料上实测得到的）。
+设计取舍：
+- 2026-12-03 起正常路径只走 dense + 阈值，不再整体做无阈值 RRF 融合：RRF 分数是排名
+  倒数之和，不表示相关性，设不了阈值。
+- 2026-12-31 依黄金集 v1.1 对照实验（`rag-eval/experiments/hybrid_ab.py`）：对过线候选
+  做过线内 RRF 重排（`rrf_gated@0.60`）使 Recall@6 80.4%→90.6%、无答案题误召回不变，
+  故增加 `lexical_rerank` 开关（默认开）；BM25 失败时静默保持 dense 原顺序。
+- 阈值是语料相关的绝对分，换语料/换模型要重测（0.60 为黄金集 v1.1 实测值）。
 
 主要定义：
 - 数据类：RetrievalResult。
-- 函数：rrf_fuse（保留给离线实验与历史调用，在线路径不再使用）、degradation_notes、
+- 函数：rrf_fuse（离线对比与历史测试用）、degradation_notes、
   retrieve_detailed（兼容旧检索器的取报告入口）。
 - 类：HybridRetriever（在线检索入口）。
 """
@@ -118,7 +122,8 @@ def rrf_fuse(
 
     融合分数为各榜单 ``1 / (k + rank)`` 之和；同一块保留 dense/bm25 原始分数。
 
-    **在线路径已不再调用**：RRF 分数是排名倒数之和，无法充当相关性阈值。
+    在线阈值把关不使用它（RRF 分数无法充当相关性阈值）；在线重排见
+    `HybridRetriever._rerank_with_lexical`，它只重排过线候选，不引入新候选。
     保留它是为了离线对比（dense 单路 vs 双路融合）和历史测试。
 
     Args:
@@ -177,16 +182,17 @@ def _relevance(hit: DocumentHit) -> float:
 
 
 class HybridRetriever:
-    """在线检索：dense 单路 + 相似度阈值；BM25 仅在向量路故障时兜底。
+    """在线检索：dense 阈值把关 + BM25 重排过线候选；BM25 兼故障兜底。
 
     Attributes:
         _embedder: 文本向量化端口。
         _vector: 向量检索端口。
-        _lexical: BM25 检索端口（只做故障兜底）。
+        _lexical: BM25 检索端口（故障兜底 + 过线重排）。
         _recall: 单路召回条数。
-        _rrf_k: RRF 平滑常数（保留给离线实验）。
+        _rrf_k: RRF 平滑常数（过线重排与离线实验共用）。
         _final: 最终返回条数。
         _min_score: 相似度阈值，低于它的片段直接丢弃。
+        _lexical_rerank: 是否对过线候选按 RRF 重排。
     """
 
     def __init__(
@@ -199,6 +205,7 @@ class HybridRetriever:
         rrf_k: int = 60,
         final_top_k: int = 6,
         min_score: float = 0.55,
+        lexical_rerank: bool = True,
     ) -> None:
         """初始化检索器。
 
@@ -207,9 +214,10 @@ class HybridRetriever:
             vector: 向量检索端口。
             lexical: BM25 检索端口。
             recall_top_k: 单路召回条数。
-            rrf_k: RRF 平滑常数（保留）。
+            rrf_k: RRF 平滑常数。
             final_top_k: 最终返回条数。
             min_score: 相似度阈值。
+            lexical_rerank: 过线候选是否用 BM25 排名做 RRF 重排（默认开）。
         """
         self._embedder = embedder
         self._vector = vector
@@ -218,6 +226,7 @@ class HybridRetriever:
         self._rrf_k = rrf_k
         self._final = final_top_k
         self._min_score = float(min_score)
+        self._lexical_rerank = bool(lexical_rerank)
 
     def apply_overrides(self, *, min_score: float | None = None) -> None:
         """在线调整阈值（管理页配置热改）。
@@ -251,7 +260,46 @@ class HybridRetriever:
             logger.info(
                 "retrieval filtered %d/%d chunks below %.2f", len(dense) - len(kept), len(dense), self._min_score
             )
+        if self._lexical_rerank and kept:
+            kept = self._rerank_with_lexical(query, dense, kept)
         return RetrievalResult(hits=tuple(replace(hit, retriever="dense") for hit in kept[:final]))
+
+    def _rerank_with_lexical(
+        self, query: str, dense: Sequence[DocumentHit], kept: list[DocumentHit]
+    ) -> list[DocumentHit]:
+        """对通过阈值的候选按 RRF(dense 排名 + BM25 排名) 重排。
+
+        只重排 `kept`（已过 dense 阈值），**不引入 BM25 新候选**，因此「有没有资料」
+        仍由 dense 绝对分决定。BM25 不可用时保持 dense 原顺序，不影响回答。
+
+        Args:
+            query: 检索文本。
+            dense: dense 原始召回列表（用于取原始排名）。
+            kept: 通过阈值的候选。
+
+        Returns:
+            重排后的候选列表。
+        """
+        try:
+            sparse = self._lexical.search(query, self._recall)
+        except DomainError as exc:
+            logger.warning("lexical rerank skipped (bm25 unavailable): %s", exc.code)
+            return kept
+        if not sparse:
+            return kept
+        dense_rank = {hit.chunk.chunk_id: rank for rank, hit in enumerate(dense, start=1)}
+        bm25_rank = {hit.chunk.chunk_id: rank for rank, hit in enumerate(sparse, start=1)}
+        fallback_rank = len(dense) + 1
+
+        def sort_key(hit: DocumentHit) -> tuple[float, int]:
+            chunk_id = hit.chunk.chunk_id
+            rank = dense_rank.get(chunk_id, fallback_rank)
+            score = 1.0 / (self._rrf_k + rank)
+            if chunk_id in bm25_rank:
+                score += 1.0 / (self._rrf_k + bm25_rank[chunk_id])
+            return (-score, rank)
+
+        return sorted(kept, key=sort_key)
 
     def _fallback_to_lexical(self, query: str, final: int) -> RetrievalResult:
         """向量路故障时的关键词兜底。

@@ -4,9 +4,9 @@
 `MilvusVectorStore` / `Bm25Index`，按主项目 `.env` 里的同一套参数构造。
 
 三个评测变体（`variant`）：
-- `online`：线上真实路径——dense 单路召回 + 相似度阈值（默认 0.55）+ 截断。
-- `raw`：dense 原始排序——阈值置 0，不丢低分块；用于区分「排不出来」还是「被阈值拦掉」。
-- `bm25`：关键词路——线上只在向量路故障时兜底，这里只作诊断参照。
+- `online`：线上真实路径——dense 召回 + 相似度阈值 + 过线候选的 BM25 RRF 重排（`lexical_rerank`）+ 截断。
+- `raw`：dense 原始排序——阈值置 0、不做重排，不丢低分块；用于区分「排不出来」还是「被阈值拦掉」。
+- `bm25`：关键词路——线上用于故障兜底与过线重排，这里只作独立对照。
 
 主项目根目录定位顺序：参数 > 环境变量 `XINGLIN_PROJECT_ROOT` > 从当前目录向上找 >
 从本文件向上找（标记是 `contexts/medical_qa`）。
@@ -102,6 +102,7 @@ class XinglinAdapter(RetrieverAdapter):
             rrf_k=self._rrf_k,
             final_top_k=self._final,
             min_score=self._min_score,
+            lexical_rerank=getattr(settings, "retrieval_lexical_rerank", True),
         )
         self._raw_cache: dict[int, HybridRetriever] = {}
 
@@ -118,6 +119,7 @@ class XinglinAdapter(RetrieverAdapter):
                 rrf_k=self._rrf_k,
                 final_top_k=top_k,
                 min_score=0.0,
+                lexical_rerank=False,  # raw 变体保持 dense 原始排序
             )
             self._raw_cache[top_k] = retriever
         return retriever
@@ -174,6 +176,7 @@ class XinglinAdapter(RetrieverAdapter):
             "min_score": self._min_score,
             "recall_top_k": self._recall,
             "final_top_k": self._final,
+            "lexical_rerank": getattr(settings, "retrieval_lexical_rerank", True),
             "corpus": corpus,
         }
 

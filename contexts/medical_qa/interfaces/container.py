@@ -116,6 +116,7 @@ def build_container(settings: Settings | None = None) -> Container:
         rrf_k=settings.rrf_k,
         final_top_k=settings.final_topk,
         min_score=settings.retrieval_min_score,
+        lexical_rerank=settings.retrieval_lexical_rerank,
     )
     rag = RagAnswerService(
         retriever, llm, top_k=settings.final_topk, temperature=settings.rag_temperature

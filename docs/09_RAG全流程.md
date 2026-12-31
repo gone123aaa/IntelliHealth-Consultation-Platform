@@ -2,8 +2,9 @@
 
 > 状态：**已实施**（离线入库 2026-12-01，在线链路 2026-12-03、2026-12-04 各改过一次）。
 > 本文只描述 `rag` 这一条路，不涉及图谱、融合、工具；双路与 agent 见 `docs/10_双路与Agent全流程.md`。
-> `docs/07_四模式设计.md` 已于 2026-12-04 删除。它曾写「dense + BM25 双路 → RRF 融合」，那套已经不在线上了，
-> 现在正常路径只走向量单路，BM25 只在向量路故障时兜底（§3.2 说明原因）。
+> `docs/07_四模式设计.md` 已于 2026-12-04 删除。它曾写「dense + BM25 双路 → RRF 融合」，那套整体融合不在线上了；
+> 现行路径是 **dense 阈值把关 + 对过线候选做 BM25 RRF 重排**（2026-12-31 起，`lexical_rerank`），
+> BM25 同时负责向量路故障兜底（§3.2 说明）。
 
 | 项 | 值 |
 | --- | --- |
@@ -80,7 +81,7 @@ RagAnswerService.answer()：rag 的用例，负责「检索 → 生成 → 核�
    │ 先检索
    ▼
 HybridRetriever.retrieve()：问句也变成 1024 维向量，在 Milvus 里找最像的 20 块
-   │ 低于阈值 0.55 的丢掉，剩 6 块；BM25 只在向量路抛错时兜底
+   │ 低于阈值 0.60 的丢掉；过线候选按 BM25 排名重排，取前 6 块；BM25 同时负责向量路抛错时兜底
    ▼
 build_user_prompt()：把 6 块拼成带编号的资料区 [1]…[6]，再附上问题和「必须标引用」的要求
    │
@@ -257,24 +258,29 @@ POST /v1/chat {mode:"rag"}
 
 但不是完全不设防：安全护栏的正则拦截（越权、越界请求）与寒暄识别仍在前面，手写 Cypher 也会被直接挡掉。另外**检索用的是原始问句**：`normalize_text`（NFKC + 压空白 + 去句尾标点）只用于缓存 key 和实体匹配，不参与检索——所以「高血压？」和「高血压」在向量上略有差别。
 
-### 3.2 检索：向量单路 + 阈值，BM25 只兜底
+### 3.2 检索：dense 阈值把关 + BM25 重排过线候选（BM25 兼兜底）
 
 ```python
-HybridRetriever(recall_top_k=20, final_top_k=6, min_score=0.55)
+HybridRetriever(recall_top_k=20, final_top_k=6, min_score=0.60, lexical_rerank=True)
 
 vector = embedder.embed_query(question)      # 1024 维
 dense  = vector.search(vector, 20)           # COSINE 相似度
-kept   = [hit for hit in dense if hit.dense_score >= 0.55]
-return kept[:6]
+kept   = [hit for hit in dense if hit.dense_score >= 0.60]
+sparse = bm25.search(question, 20)           # 只用于重排 kept，不引入新候选
+kept   = sorted(kept, key=rrf(dense_rank, bm25_rank))[:6]
 ```
 
-**为什么不是双路融合**：RRF 的分数是「排名倒数之和」，只说明谁靠前，不说明有多相关，**没法设阈值**。而这条链路最重要的事是「不相关就别说有资料」，所以只能用能解释成语义相似度的 dense 分数。`rrf_fuse()` 还留在 `retriever.py` 里，但只给离线对比实验用，在线不调用。
+**为什么不做无阈值双路融合**：RRF 的分数是「排名倒数之和」，只说明谁靠前，不说明有多相关，**没法设阈值**。而这条链路最重要的事是「不相关就别说有资料」，所以进入候选集仍由 dense 绝对分把关。
 
-**BM25 什么时候用**：`embed_query` 或 `vector.search` 抛 `DomainError`（模型缺失、Milvus 打不开、集合损坏）时，整条路切到 BM25，返回 `failed=("dense",)`，上层据此写 `notes` 并置 `degraded=true`。**检索质量问题不会触发兜底**——分数不够就是没有资料，不会拿关键词结果凑数。
+**过线重排（2026-12-31 起）**：候选集不变，BM25 只调整过线候选的顺序。黄金集 v1.1 对照实验
+（`rag-eval/experiments/hybrid_ab.py`，`docs/13` §5.5）显示 Recall@6 80.4%→90.6%、无答案题误召回率不变；
+BM25 重排不可用时静默保持 dense 原顺序，不标记降级。`lexical_rerank=False` 可关闭回退到纯 dense 顺序。
+
+**BM25 什么时候兜底**：`embed_query` 或 `vector.search` 抛 `DomainError`（模型缺失、Milvus 打不开、集合损坏）时，整条路切到 BM25，返回 `failed=("dense",)`，上层据此写 `notes` 并置 `degraded=true`。**检索质量问题不会触发兜底**——分数不够就是没有资料，不会拿关键词结果凑数。
 
 ### 3.3 阈值
 
-`retrieval_min_score=0.55`，是**在 1277 块这个语料上实测出来的绝对分**，换语料或换模型必须重测（这一点写在 `retriever.py` 的模块注释里）。管理页可热改（`apply_overrides(min_score=...)`）。
+`retrieval_min_score=0.60`（2026-12-31 依黄金集 v1.1 的阈值扫描从 0.55 上调；0.55 时无答案题误召回 50%，0.60 时 20%），是**在当前语料上实测的绝对分**，换语料或换模型必须重测（这一点写在 `retriever.py` 的模块注释里）。管理页可热改（`apply_overrides(min_score=...)`），环境变量 `RETRIEVAL_MIN_SCORE` 为默认值。
 
 ### 3.4 提示词
 
@@ -431,8 +437,8 @@ return kept[:6]
 
 | 旧说法（`docs/02` 25 行、`docs/04` 245–262 行） | 现在 |
 | --- | --- |
-| dense 与 BM25 **并行**，各 top-20 | BM25 不参与正常路径，只在向量路故障时整条切换 |
-| RRF(k=60) 融合成 top-6 | 在线不做融合；`rrf_fuse` 只留作离线实验 |
+| dense 与 BM25 **并行**，各 top-20 | dense top-20 + 阈值把关；BM25 只重排过线候选（2026-12-31 起），并负责向量路故障兜底 |
+| RRF(k=60) 融合成 top-6 | 在线不做无阈值融合；只用 RRF(dense 排名 + BM25 排名) 重排过线候选，候选集仍由阈值决定 |
 | 「依据检查(bigram)」 | 换成 `FactGuardrail` 的第二次模型调用（2026-12） |
 | 两路失败时「无法区分失败与空召回，暂落 insufficient」 | 已区分：两路都挂 → `error`，空召回 → `insufficient` |
 
@@ -445,7 +451,7 @@ return kept[:6]
 1. ~~没有清洗~~ → **已补**（§2.2）：乱码页、页眉页脚、参考文献、断行四项已处理；
    还剩下的噪声是图表标题、作者单位与单页独有内容。
 2. **语料与问法不匹配**：26 篇里大量是基础研究（机制、动物实验），用户多半问「怎么调理 / 吃什么」。余弦能过 0.55，但答案往往答不到点子上——黄金集证据命中率只有 **45%**（这个数字的口径问题见 §4）。
-3. **没有 rerank**：top-20 按余弦分直接截 6，没有交叉编码器重排。这是提升精度最直接的一步。
+3. **没有交叉编码器 rerank**：目前只有过线候选的 BM25 RRF 重排（2026-12-31 起）；没有 cross-encoder 精排。
 4. **没有检索侧的查询改写**：单轮 `rag` 完全依赖原句，没有 HyDE、同义词、子问题拆解；多轮改写只为消解指代，不是为检索。
 5. **阈值是绝对分**：0.55 换模型就得重测；BM25 兜底路径没有阈值，弱相关也会被引用。
 6. ~~重叠导致重复~~ → **已改**：重叠改成完整尾句后，相邻块不再共享半句；但同一页的不同块仍可能讲同一件事。
@@ -504,7 +510,7 @@ python scripts\spot_check.py
 ## 7. 验收与测试
 
 - `tests/test_rag_service.py`：无召回、检索故障、生成失败、引用清洗、护栏降级。
-- `tests/test_retriever.py`：阈值过滤、向量路故障转 BM25、两路全挂、RRF（离线）。
+- `tests/test_retriever.py`：阈值过滤、过线 BM25 重排（含阈值门控、关闭开关、BM25 故障回退）、向量路故障转 BM25、两路全挂、RRF（离线）。
 - `tests/test_chunker.py`：切块大小、重叠、碎片丢弃、块 ID 稳定性。
 - `tests/test_bm25_index.py`：分词、停用词、持久化与 reload。
 - 全量：`pytest -q -m "not integration"`，当前 `638 passed, 35 deselected`（2026-12-05）。
