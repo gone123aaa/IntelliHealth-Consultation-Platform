@@ -272,8 +272,15 @@ q039 66.7%、q051 75%。解读：
   - 退出码 0 通过 / 1 失败 / 2 参数或文件错误。
 - **本地验证**：用现行配置跑 `online` 对基线全部 OK（退出码 0）；用 `--min-score 0.65` 模拟退化时
   18 项 FAIL、退出码 1，门禁生效。`--save-baseline` 可在升级数据集或有意识改指标后重建快照。
+- **Context Recall 基线**：`data/eval/rag_context_baseline.json`（黄金集 v1.4，`expand_neighbors=true`、`top_k=6`；
+  Context Recall 96.3%、全量覆盖 86/90、按题型明细一并留存）。
+- **Context Recall 门禁**（需要 LLM，本地执行）：在 `rag-eval/` 下运行
+  `python -m experiments.context_recall --expand-neighbors --baseline ../data/eval/rag_context_baseline.json [--max-drop 0.02]`；
+  比较 `overall.context_recall`，退化超过容差、数据集版本 / `expand_neighbors` / `top_k` 不一致时退出码 1；
+  `--save-baseline ../data/eval/rag_context_baseline.json` 重建快照。
+  本地验证：现行配置对基线 `96.3% → 96.3%` 通过（退出码 0）；`--max-drop -1` 模拟退化时退出码 1。
 - 说明：完整 `xinglin` 评测依赖本地 Milvus / BGE-M3 / `.env`，CI 只跑离线单测；Context Recall
-  仍为 `experiments/context_recall.py` 实验脚本，未纳入基线门禁。
+  门禁依赖 LLM 调用，同样不进 CI。
 
 ## 7. 产出文件
 
@@ -281,6 +288,7 @@ q039 66.7%、q051 75%。解读：
 |---|---|
 | `data/eval/rag_recall_golden.json` | 黄金集 v1.4（100 题） |
 | `data/eval/rag_baseline.json` | v1.4 基线快照（online/raw/bm25，回归门禁用） |
+| `data/eval/rag_context_baseline.json` | v1.4 Context Recall 基线（邻块扩展、top_k=6，第二层门禁用） |
 | `var/rag_eval/chunk_catalog.md` | 791 块目录（标注用） |
 | `var/rag_eval/xinglin/{online,raw,bm25}/` | 现行基线报告（0.60 + 重排；`report.md` / `detail.json` / `raw_hits.json`） |
 | `var/rag_eval/xinglin/sweep_{0.45,0.55,0.60,0.65}/` | 现行重排下的阈值扫描报告 |

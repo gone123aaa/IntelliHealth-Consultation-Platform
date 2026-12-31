@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 RAG_EVAL_DIR = Path(__file__).resolve().parents[1]
@@ -152,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="small-to-big：每个命中块附带阅读序前后各一块（去重），比较 Context Recall",
     )
+    parser.add_argument("--baseline", default=None, help="Context Recall 基线 JSON；对比门禁，退化超过容差退出码 1")
+    parser.add_argument("--max-drop", type=float, default=0.02, help="容差（绝对比例，默认 0.02 = 2pp）")
+    parser.add_argument("--save-baseline", default=None, help="保存当前结果为 Context Recall 基线 JSON")
     args = parser.parse_args(argv)
     suffix = "_neighbors" if args.expand_neighbors else ""
     out_path = OUT_PATH.with_name(f"context_recall{suffix}.md")
@@ -345,12 +349,79 @@ def main(argv: list[str] | None = None) -> int:
     )
     print("\n".join(lines))
     print(f"\nwritten: {out_path}")
+
+    summary_payload = {
+        "dataset_version": golden.dataset_version,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "note": "Context Recall 基线（LLM Judge）：由 rag-eval experiments.context_recall 生成；"
+        "对比命令见 docs/13 §8",
+        "llm_model": settings.llm_model,
+        "min_score": settings.retrieval_min_score,
+        "lexical_rerank": settings.retrieval_lexical_rerank,
+        "top_k": top_k,
+        "expand_neighbors": bool(args.expand_neighbors),
+        "overall": {
+            "context_recall": overall,
+            "count": len(ok_records),
+            "errors": len(errors),
+            "full": len(full),
+            "partial": len(partial),
+            "zero": len(zero),
+        },
+        "by_category": {k: macro_mean(v) for k, v in by_category.items()},
+    }
+    gate_failed = False
+    if args.save_baseline:
+        baseline_path = Path(args.save_baseline)
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        baseline_path.write_text(
+            json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        print(f"Context Recall 基线已保存：{baseline_path}")
+    if args.baseline:
+        try:
+            baseline_payload = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"错误：无法读取基线文件：{exc}", file=sys.stderr)
+            return 2
+        violations: list[str] = []
+        base_version = str(baseline_payload.get("dataset_version") or "")
+        if base_version and base_version != golden.dataset_version:
+            violations.append(f"dataset_version 不一致：基线 {base_version}，当前 {golden.dataset_version}")
+        if bool(baseline_payload.get("expand_neighbors")) != bool(args.expand_neighbors):
+            violations.append(
+                f"expand_neighbors 不一致：基线 {baseline_payload.get('expand_neighbors')}，当前 {bool(args.expand_neighbors)}"
+            )
+        base_top_k = int(baseline_payload.get("top_k") or top_k)
+        if base_top_k != top_k:
+            violations.append(f"top_k 不一致：基线 {base_top_k}，当前 {top_k}")
+        base_cr = (baseline_payload.get("overall") or {}).get("context_recall")
+        print(f"Context Recall 基线对比（容差 ±{args.max_drop * 100:.1f}pp）：")
+        if base_cr is None:
+            violations.append("基线缺少 overall.context_recall")
+        else:
+            diff = None if overall is None else overall - float(base_cr)
+            ok = overall is not None and overall >= float(base_cr) - args.max_drop
+            diff_text = "—" if diff is None else f"{diff * 100:+.1f}pp"
+            print(
+                f"  [{'OK  ' if ok else 'FAIL'}] overall.context_recall: 基线 {_pct(base_cr)} → "
+                f"当前 {_pct(overall)} （{diff_text}）"
+            )
+            if not ok:
+                violations.append(f"context_recall 退化：{_pct(base_cr)} → {_pct(overall)}")
+        if violations:
+            gate_failed = True
+            print(f"门禁结果：失败（{len(violations)} 项）", file=sys.stderr)
+            for item in violations:
+                print(f"  - {item}", file=sys.stderr)
+        else:
+            print("门禁结果：通过")
     try:
         if getattr(vector, "_client", None) is not None:
             vector._client.close()  # noqa: SLF001
     except Exception:
         pass
-    return 0
+    return 1 if gate_failed else 0
 
 
 if __name__ == "__main__":

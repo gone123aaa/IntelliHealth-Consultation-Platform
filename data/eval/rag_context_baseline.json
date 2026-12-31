@@ -1,0 +1,26 @@
+{
+  "dataset_version": "v1.4",
+  "generated_at": "2026-12-31T19:46:36+08:00",
+  "note": "Context Recall 基线（LLM Judge）：由 rag-eval experiments.context_recall 生成；对比命令见 docs/13 §8",
+  "llm_model": "deepseek-flash",
+  "min_score": 0.6,
+  "lexical_rerank": true,
+  "top_k": 6,
+  "expand_neighbors": true,
+  "overall": {
+    "context_recall": 0.962962962962963,
+    "count": 90,
+    "errors": 0,
+    "full": 86,
+    "partial": 1,
+    "zero": 3
+  },
+  "by_category": {
+    "简单事实": 0.9464285714285714,
+    "多条件": 0.9848484848484849,
+    "语义改写": 1.0,
+    "跨块": 1.0,
+    "模糊口语": 1.0,
+    "关键词": 1.0
+  }
+}
