@@ -189,6 +189,18 @@ Recall@6 80.4%→90.6%（+10.2 pp）、NDCG@10 71.4%→72.6、MRR 0.668→0.678�
 **结论：不建议全量启用查询改写**（整体 R@1/MRR/误召回变差，收益集中在 n=5/1 的小样本题型）；
 如后续要做，可考虑只对明显口语化/低置信的问题按需改写。
 
+**按需改写实验（2026-12-31，未上线）**：脚本 `rag-eval/experiments/query_rewrite_conditional.py`，
+让 LLM 先判断 need_rewrite（仅口语化/模糊才改，清晰问题原样），79 题中触发 10 题。结果：
+
+| 方案 | Recall@1 | Recall@3 | Recall@6 | Recall@10 | NDCG@10 | MRR | 无答案命中率 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 原始问句 | 47.8% | 78.3% | 90.6% | 92.8% | 72.6% | 0.678 | 20.0% |
+| 按需改写 | 49.3% | 75.4% | 90.6% | 92.8% | 72.9% | 0.682 | 20.0% |
+
+分题型：语义改写 R@1 30%→50% 但 R@3 70%→50%；模糊口语 R@3 66.7%→33.3%（R@6 不变）；
+其余题型不变。**结论：按需改写同样无明显收益，不采用，线上维持原句检索。**
+报告：`var/rag_eval/query_rewrite_conditional.md`，缓存 `query_rewrites_conditional.json`。
+
 ### 5.7 第二层评测：Context Recall（LLM Judge，2026-12-31）
 
 脚本：`rag-eval/experiments/context_recall.py`；报告：`var/rag_eval/context_recall.md` +
@@ -243,7 +255,8 @@ q039 66.7%、q051 75%。解读：
 3. 查询改写实验（§5.6）未达预期，不建议全量启用；Context Recall（§5.7）已跑通，可作为第二层常规评测。
 4. v1.2 后 bm25 对照组在 q056 上不再满分（top10 未含 `004-002`），其余指标不变。
 5. 邻块扩展已在 rag 提示词上线（§5.8），Context Recall 宏平均 92.6%→95.2%；检索层基线（Recall@K）不受影响。
-6. 下一步可选：针对模糊口语的按需改写；人工抽查 10% 后合并分支；后续可把截断口径同步进 Context Recall 实验脚本。
+6. 下一步可选：人工抽查 10% 后合并分支；后续可把截断口径同步进 Context Recall 实验脚本；
+   查询改写（全量与按需）两轮均无明显收益，暂不再投入，模糊口语/跨块优化可转向块边界与重排方向。
 
 ## 8. CI 与回归门禁（2026-12-31）
 
@@ -270,7 +283,8 @@ q039 66.7%、q051 75%。解读：
 | `var/rag_eval/xinglin/{online,raw,bm25}/` | 现行基线报告（0.60 + 重排；`report.md` / `detail.json` / `raw_hits.json`） |
 | `var/rag_eval/xinglin/sweep_{0.45,0.55,0.60,0.65}/` | 现行重排下的阈值扫描报告 |
 | `var/rag_eval/hybrid_ab.md` | 混合检索离线对照实验报告 |
-| `var/rag_eval/query_rewrite_ab.md` · `query_rewrites.json` | 查询改写对照实验报告与改写缓存 |
+| `var/rag_eval/query_rewrite_ab.md` · `query_rewrites.json` | 查询改写（全量）对照实验报告与改写缓存 |
+| `var/rag_eval/query_rewrite_conditional.md` · `query_rewrites_conditional.json` | 查询改写（按需）对照实验报告与改写缓存 |
 | `var/rag_eval/context_recall.md` · `context_recall_detail.json` | 第二层 Context Recall 报告与逐题事实明细 |
 | `var/rag_eval/context_recall_neighbors.md` · `context_recall_neighbors_detail.json` | 邻块扩展（small-to-big）Context Recall 对照报告 |
 | `var/rag_eval/xinglin_v1.0/` · `xinglin_v1.1_dense/` · `xinglin_v1.1/` | v1.0 / v1.1 归档（对比用） |
