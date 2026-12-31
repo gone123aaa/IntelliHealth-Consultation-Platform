@@ -1,6 +1,6 @@
 {
-  "dataset_version": "v1.3",
-  "note": "RAG 检索召回率评测黄金集。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）；随后由另一模型实例做第二遍全文复核（79/79 通过，备注见 var/rag_eval/review_sheet.csv），建议发布前仍由人工抽查 10%。v1.2（2026-12-31，Context Recall 评测发现）：q056 相关块 f2d55a88-004-003 以「两者」回指、药物名在前一块，改为 f2d55a88-004-002（含 IL-17 中和抗体与 Ixekizumab 名称及 Collagen-I 结果）。v1.3（2026-12-31，抽查留档备注）：q007 题型由「关键词」改为「简单事实」（完整问句，非关键词式问法），仅影响分组统计，不影响整体指标。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
+  "dataset_version": "v1.4-draft",
+  "note": "RAG 检索召回率评测黄金集。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）；随后由另一模型实例做第二遍全文复核（79/79 通过，备注见 var/rag_eval/review_sheet.csv），建议发布前仍由人工抽查 10%。v1.2（2026-12-31，Context Recall 评测发现）：q056 相关块 f2d55a88-004-003 以「两者」回指、药物名在前一块，改为 f2d55a88-004-002（含 IL-17 中和抗体与 Ixekizumab 名称及 Collagen-I 结果）。v1.3（2026-12-31，抽查留档备注）：q007 题型由「关键词」改为「简单事实」（完整问句，非关键词式问法），仅影响分组统计，不影响整体指标。v1.4-draft（2026-12-31）：扩充 21 题（q081–q101，共 100 题），覆盖此前未出题的 9 篇文献（糖尿病综合研究15年、糖尿病住院病人能量需要、糖尿病高血压与尿儿茶酚胺、依托咪酯相关犯罪特征、实验诊断学课程体系、饮用水微量元素与高血压、一氧化氮与肾性高血压心肌肥厚、降钙素基因相关肽与高血压、细胞粘附分子与糖尿病视网膜病变），跳过两份内容重复的 NRP-1 文献；新增题待第二人复核。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
   "corpus_fingerprint": {
     "collection": "xinglin_chunks",
     "chunk_count": 791,
@@ -710,6 +710,196 @@
       "answerable": false,
       "category": "无答案",
       "topic": "知识库外"
+    },
+    {
+      "id": "q081",
+      "question": "糖尿病饮食中，碳水化合物占总热量的比例一般建议是多少？",
+      "relevant_chunk_ids": ["40c6b745-005-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病综合研究15年",
+      "reference": "以碳水化合物占总热量50%~60%为宜。"
+    },
+    {
+      "id": "q082",
+      "question": "糖尿病病情控制达到「良」的血糖标准是什么？",
+      "relevant_chunk_ids": ["40c6b745-006-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病综合研究15年",
+      "reference": "空腹血糖<7.8 mmol/L、餐后2h血糖<10.0 mmol/L为良。"
+    },
+    {
+      "id": "q083",
+      "question": "糖化血红蛋白和糖基血浆蛋白分别反映过去多长时间内的血糖情况？",
+      "relevant_chunk_ids": ["40c6b745-005-003", "40c6b745-006-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "糖尿病综合研究15年",
+      "reference": "糖化血红蛋白（GHbA1）反映过去8~12周内的血糖总情况；糖基血浆蛋白反映过去2~4周的血糖总情况。"
+    },
+    {
+      "id": "q084",
+      "question": "与正常人相比，糖尿病住院病人男女的基础代谢率分别低多少？",
+      "relevant_chunk_ids": ["1fdccbfd-002-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病住院病人能量需要",
+      "reference": "男性比正常约低10.6%，女性约低6.1%。"
+    },
+    {
+      "id": "q085",
+      "question": "按极轻体力劳动并考虑近50岁减少10%计算，糖尿病患者男女实际的每日能量供给量分别是多少？",
+      "relevant_chunk_ids": ["1fdccbfd-003-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病住院病人能量需要",
+      "reference": "男性每日2160 kcal，女性每日1980 kcal。"
+    },
+    {
+      "id": "q086",
+      "question": "糖尿病高血压者与糖尿病血压正常者相比，日、夜及24小时尿去甲肾上腺素和肾上腺素水平有差异吗？",
+      "relevant_chunk_ids": ["4db7dc1e-004-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病高血压与尿儿茶酚胺",
+      "reference": "均无显著差异，且与24小时动态血压各指标无显著相关。"
+    },
+    {
+      "id": "q087",
+      "question": "该研究关于交感神经肾上腺髓质系统在糖尿病高血压发病中作用的结论是什么？",
+      "relevant_chunk_ids": ["4db7dc1e-001-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病高血压与尿儿茶酚胺",
+      "reference": "交感神经肾上腺髓质系统活性在糖尿病高血压的发病及血压昼夜节律异常中似不占主导地位，糖尿病肾病变可能起重要作用；外周多巴胺水平降低可能参与发病。"
+    },
+    {
+      "id": "q088",
+      "question": "糖尿病高血压组日间及24小时尿多巴胺总量与糖尿病血压正常组相比有什么差异？",
+      "relevant_chunk_ids": ["4db7dc1e-002-004"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "糖尿病高血压与尿儿茶酚胺",
+      "reference": "日间及24小时尿多巴胺总量均显著低于血压正常组（P<0.01或P<0.05），夜间多巴胺无显著差异。"
+    },
+    {
+      "id": "q089",
+      "question": "依托咪酯自什么时候起被列入第二类精神药品目录？",
+      "relevant_chunk_ids": ["22b63a7a-002-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "依托咪酯相关犯罪特征",
+      "reference": "自2023年10月1日起被列入第二类精神药品目录（境内批准上市的含依托咪酯药品制剂除外）。"
+    },
+    {
+      "id": "q090",
+      "question": "该研究中依托咪酯相关犯罪的主要犯罪类型和主要毒品载体分别是什么？",
+      "relevant_chunk_ids": ["22b63a7a-001-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "依托咪酯相关犯罪特征",
+      "reference": "主要犯罪类型为容留他人吸毒罪和贩卖毒品罪；主要毒品载体为电子烟及其制品。"
+    },
+    {
+      "id": "q091",
+      "question": "该研究中涉案人员法医毒物检测主要检出哪些毒品，是否存在混合滥用？",
+      "relevant_chunk_ids": ["22b63a7a-005-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "依托咪酯相关犯罪特征",
+      "reference": "阳性152名中检出依托咪酯144名（91.72%），同时检出依托咪酯和氯胺酮3名（1.91%），存在混合滥用。"
+    },
+    {
+      "id": "q092",
+      "question": "检验医学思维能力发展分为哪三个阶段？",
+      "relevant_chunk_ids": ["ffb5b40b-002-002", "ffb5b40b-002-003"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "实验诊断学课程体系",
+      "reference": "第一阶段单指标认知，第二阶段多指标整合，第三阶段临床推理与决策支持。"
+    },
+    {
+      "id": "q093",
+      "question": "该课程体系重构提出的三点课程目标是什么？",
+      "relevant_chunk_ids": ["ffb5b40b-003-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "实验诊断学课程体系",
+      "reference": "能结合临床问题合理选择检验项目；能对多项检验结果整合分析；能将检验数据与临床信息结合，对疾病状态作出解释与判断。"
+    },
+    {
+      "id": "q094",
+      "question": "该研究各普查点40岁以上人群男性高血压患病率范围是多少？",
+      "relevant_chunk_ids": ["4d2d4796-002-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "饮用水微量元素与高血压",
+      "reference": "男性高血压患病率为1.80%~14.89%（校正后1.69%~14.31%）。"
+    },
+    {
+      "id": "q095",
+      "question": "该研究发现饮用水中哪种微量元素含量与男性高血压患病率呈正相关？",
+      "relevant_chunk_ids": ["4d2d4796-003-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "饮用水微量元素与高血压",
+      "reference": "按原文表述为「铂」含量，与男性高血压患病率呈正相关（r=0.413，0.01<P<0.05）。",
+      "note": "原文 OCR 将「铅」识别为「铂」，参考答案按原文表述；疑为识别误差，留待复核确认"
+    },
+    {
+      "id": "q096",
+      "question": "用一氧化氮合酶抑制剂L-NAME处理2K1C肾性高血压大鼠后，血压和心肌肥厚有什么变化？",
+      "relevant_chunk_ids": ["b2bf56a3-001-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "一氧化氮与肾性高血压心肌肥厚",
+      "reference": "血压进一步升高，但不影响心肌肥厚和心肌cGMP水平。"
+    },
+    {
+      "id": "q097",
+      "question": "长期口服L-精氨酸对2K1C肾性高血压大鼠的血压和心肌cGMP有什么影响？",
+      "relevant_chunk_ids": ["b2bf56a3-004-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "一氧化氮与肾性高血压心肌肥厚",
+      "reference": "不影响2K1C大鼠的高血压水平；使心脏cGMP水平显著升高，并抑制心肌肥厚。"
+    },
+    {
+      "id": "q098",
+      "question": "原发性高血压患者血浆CGRP水平与高血压严重程度有什么关系？",
+      "relevant_chunk_ids": ["bfb83edb-002-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "降钙素基因相关肽与高血压",
+      "reference": "EH患者血浆CGRP水平明显低于对照组（P<0.001），且高血压越严重，血浆CGRP水平降低越明显。"
+    },
+    {
+      "id": "q099",
+      "question": "原发性高血压患者血浆CGRP与内皮素（ET）水平之间有什么关系？",
+      "relevant_chunk_ids": ["bfb83edb-002-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "降钙素基因相关肽与高血压",
+      "reference": "EH患者血浆ET水平高于对照组（90.7±15.3 ng/L vs 71.9±13.4 ng/L），与CGRP水平呈负相关（r=-0.991，P<0.001）。"
+    },
+    {
+      "id": "q100",
+      "question": "增殖型糖尿病性视网膜病变组织中，血管细胞粘附分子（VCAM-1）的阳性率是多少？",
+      "relevant_chunk_ids": ["cf7f5c25-001-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "细胞粘附分子与糖尿病视网膜病变",
+      "reference": "阳性率为80%（32/40）。"
+    },
+    {
+      "id": "q101",
+      "question": "ICAM-1和VCAM-1阳性的增殖型糖尿病视网膜病变前膜标本有什么特点？",
+      "relevant_chunk_ids": ["cf7f5c25-003-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "细胞粘附分子与糖尿病视网膜病变",
+      "reference": "阳性的前膜标本中细胞成分和新生血管相对较多；4例均为阴性的标本几乎无细胞成分，也无新生血管。"
     }
   ]
 }
