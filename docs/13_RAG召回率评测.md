@@ -1,6 +1,6 @@
 # RAG 检索召回率评测
 
-> 版本：v1.4-draft（v1.3 + 扩充 21 题至 100 题）· 2026-12-31（含混合检索上线记录，见 §5.5）
+> 版本：v1.4（v1.3 + 扩充 21 题至 100 题）· 2026-12-31（含混合检索上线记录，见 §5.5）
 > 评测工具：[`rag-eval/`](../rag-eval/README.md)（独立工程，核心只用 Python 标准库）
 > 黄金集：`data/eval/rag_recall_golden.json`
 
@@ -48,7 +48,7 @@ python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
 
 ## 3. 黄金集 `data/eval/rag_recall_golden.json`
 
-- 版本：`v1.4-draft`（v1.1 已完成第二遍全文复核 79/79 通过；v1.2 修 q056 相关块；v1.3 修 q007 题型；v1.4-draft 扩充 21 题至 100 题，新增题待第二人复核）
+- 版本：`v1.4`（v1.1 已完成第二遍全文复核 79/79 通过；v1.2 修 q056 相关块；v1.3 修 q007 题型；v1.4 扩充 21 题至 100 题，新增 21 题已第二遍复核 21/21 通过）
 - 题量：**100 题** = 90 道可答 + 10 道知识库外（无答案）
 - 语料指纹：`xinglin_chunks`，791 块，`created_at 2026-12-04T14:46:42`，500 字/块、重叠 80、1024 维
 - 覆盖 23 个文献主题（每主题 2–7 题）+ 知识库外
@@ -80,7 +80,7 @@ python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
 | v1.1 | 2026-12-31 | 第二遍全文复核（另一模型实例）：逐题读相关块原文核对参考答案，10 道无答案题做全语料关键词核验；79/79 通过，无需再改标注；复核记录见 `var/rag_eval/review_sheet.csv` |
 | v1.2 | 2026-12-31 | Context Recall 评测发现 q056 相关块 `f2d55a88-004-003` 以「两者」回指、药物名在前一块，改为 `f2d55a88-004-002`（含 IL-17 中和抗体与 Ixekizumab 名称及 Collagen-I 结果）；其余题目不变 |
 | v1.3 | 2026-12-31 | 抽查留档备注：q007 题型由「关键词」改为「简单事实」（完整问句，非关键词式问法），仅影响分组统计；整体指标与基线不变 |
-| v1.4-draft | 2026-12-31 | 扩充 21 题（q081–q101，共 100 题），覆盖此前未出题的 9 篇文献；跳过两份内容重复的 NRP-1 文献；新增题待第二人复核 |
+| v1.4 | 2026-12-31 | 扩充 21 题（q081–q101，共 100 题），覆盖此前未出题的 9 篇文献；跳过两份内容重复的 NRP-1 文献；新增 21 题已由另一模型实例第二遍复核（21/21 通过） |
 
 ## 4. 指标口径
 
@@ -90,12 +90,12 @@ python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
 - **无答案题**：单独统计「仍有命中（被阈值放行）的比例」和平均命中条数；
 - 适配器报错计为返回空并计入 `errors`。
 
-## 5. 基线结果（2026-12-31，黄金集 v1.4-draft）
+## 5. 基线结果（2026-12-31，黄金集 v1.4）
 
 配置（现行）：`min_score=0.60`、`recall_top_k=20`、`final_top_k=6`、`lexical_rerank=True`（过线候选按
 RRF(dense 排名 + BM25 排名) 重排，不引入新候选，见 §5.5）；K = 1/3/5/6/10。
 
-### 5.1 总体（v1.4-draft，90 道可答题）
+### 5.1 总体（v1.4，90 道可答题）
 
 | 指标 | online（现行：0.60 + 重排） | raw（dense 原始排序） | bm25（对照） | dense-only@0.55（79 题旧） |
 |---|---:|---:|---:|---:|
@@ -253,10 +253,10 @@ q039 66.7%、q051 75%。解读：
 
 1. 现行线上剩余 7 题未满分：q011（跨块）、q034、q035、q046、q051、q057、q058；其中 q046/q058 在 0.55 下可召回，
    属 0.60 阈值的代价。薄弱题型：跨块与模糊口语的 Recall@1。
-2. 黄金集 v1.4-draft：原有 79 题经两遍复核（v1.1 79/79 通过，v1.2 修 q056，v1.3 修 q007 题型）；v1.4-draft 新增 21 题（q081–q101）待第二人复核（q095 存在 OCR「铅→铂」字面问题，参考答案按原文并标注 note）；8 题抽查留档见 `var/rag_eval/spot_check_v1.2.*`。
+2. 黄金集 v1.4：原有 79 题经两遍复核（v1.1 79/79 通过，v1.2 修 q056，v1.3 修 q007 题型）；新增 21 题（q081–q101）已完成第二遍复核（21/21 通过；q095 存在 OCR「铅→铂」字面问题，参考答案按原文并标注 note）；8 题抽查留档见 `var/rag_eval/spot_check_v1.2.*`。
 3. 查询改写实验（§5.6）未达预期，不建议全量启用；Context Recall（§5.7）已跑通，可作为第二层常规评测。
 4. v1.2 后 bm25 对照组在 q056 上不再满分（top10 未含 `004-002`），其余指标不变。
-5. 邻块扩展已在 rag 提示词上线（§5.8），Context Recall 宏平均 94.3%→96.3%（v1.4-draft 口径）；检索层基线（Recall@K）不受影响。
+5. 邻块扩展已在 rag 提示词上线（§5.8），Context Recall 宏平均 94.3%→96.3%（v1.4 口径）；检索层基线（Recall@K）不受影响。
 6. 下一步可选：人工抽查 10% 后合并分支；后续可把截断口径同步进 Context Recall 实验脚本；
    查询改写（全量与按需）两轮均无明显收益，暂不再投入，模糊口语/跨块优化可转向块边界与重排方向。
 
@@ -264,7 +264,7 @@ q039 66.7%、q051 75%。解读：
 
 - **GitHub Actions**（`.github/workflows/test.yml`）：backend job 新增「运行 rag-eval 离线单测」步骤
   （`cd rag-eval && python -m unittest discover -s tests -v`，当前 36 个用例，纯标准库）。
-- **基线快照**：`data/eval/rag_baseline.json`（黄金集 v1.4-draft，含 `online` / `raw` / `bm25` 三个变体的指标）。
+- **基线快照**：`data/eval/rag_baseline.json`（黄金集 v1.4，含 `online` / `raw` / `bm25` 三个变体的指标）。
 - **回归门禁**：`rag-eval evaluate ... --baseline ../data/eval/rag_baseline.json [--max-drop 0.02]`：
   - Recall / Precision / NDCG / MRR / micro Recall 类指标下降超过容差（默认 2pp）判失败；
   - 无答案题命中率、无答案平均条数、errors 上升超过容差判失败；
@@ -279,8 +279,8 @@ q039 66.7%、q051 75%。解读：
 
 | 路径 | 内容 |
 |---|---|
-| `data/eval/rag_recall_golden.json` | 黄金集 v1.4-draft（100 题） |
-| `data/eval/rag_baseline.json` | v1.4-draft 基线快照（online/raw/bm25，回归门禁用） |
+| `data/eval/rag_recall_golden.json` | 黄金集 v1.4（100 题） |
+| `data/eval/rag_baseline.json` | v1.4 基线快照（online/raw/bm25，回归门禁用） |
 | `var/rag_eval/chunk_catalog.md` | 791 块目录（标注用） |
 | `var/rag_eval/xinglin/{online,raw,bm25}/` | 现行基线报告（0.60 + 重排；`report.md` / `detail.json` / `raw_hits.json`） |
 | `var/rag_eval/xinglin/sweep_{0.45,0.55,0.60,0.65}/` | 现行重排下的阈值扫描报告 |

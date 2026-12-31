@@ -1,7 +1,7 @@
 {
-  "dataset_version": "v1.4-draft",
+  "dataset_version": "v1.4",
   "note": "基线快照：用于 rag-eval evaluate --baseline 回归门禁",
-  "generated_at": "2026-12-31T19:19:19+08:00",
+  "generated_at": "2026-12-31T19:37:56+08:00",
   "variants": {
     "online": {
       "count": 90,
