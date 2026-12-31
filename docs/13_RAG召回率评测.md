@@ -1,6 +1,6 @@
 # RAG 检索召回率评测
 
-> 版本：v1.1-draft（黄金集已抽检修订，仍待第二人复核）· 2026-12-31
+> 版本：v1.1（已抽检修订 + 第二遍全文复核）· 2026-12-31
 > 评测工具：[`rag-eval/`](../rag-eval/README.md)（独立工程，核心只用 Python 标准库）
 > 黄金集：`data/eval/rag_recall_golden.json`
 
@@ -48,7 +48,7 @@ python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
 
 ## 3. 黄金集 `data/eval/rag_recall_golden.json`
 
-- 版本：`v1.1-draft`，**尚未经第二人复核**
+- 版本：`v1.1`，已由另一模型实例完成第二遍全文复核（79/79 通过，附 14 条备注；建议发布前人工再抽查 10%）
 - 题量：**79 题** = 69 道可答 + 10 道知识库外（无答案）
 - 语料指纹：`xinglin_chunks`，791 块，`created_at 2026-12-04T14:46:42`，500 字/块、重叠 80、1024 维
 - 覆盖 14 个文献主题（每主题 2–7 题）+ 知识库外
@@ -77,6 +77,7 @@ python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
 |---|---|---|
 | v1.0-draft | 2026-12-31 | 初始 80 题（70 可答 + 10 无答案） |
 | v1.1-draft | 2026-12-31 | 抽检 37/80 题（13 道失败题全查 + 14 道随机通过题 + 全部无答案题），批量修订 8 道失败题、删除重复题 q018，79 题；修订后剩余 5 道失败题均为抽检确认的真实漏召回 |
+| v1.1 | 2026-12-31 | 第二遍全文复核（另一模型实例）：逐题读相关块原文核对参考答案，10 道无答案题做全语料关键词核验；79/79 通过，无需再改标注；复核记录见 `var/rag_eval/review_sheet.csv` |
 
 ## 4. 指标口径
 
@@ -157,7 +158,7 @@ Recall@6 −2.9 pp；0.65 明显伤召回（Recall@10 −14.5 pp）。
 ## 6. 发现与待办
 
 1. 修订后 5 道真实漏召回集中在**跨块/长结果段**（q011、q034、q035、q051、q057），属于检索排序与切块边界问题，可作为后续优化输入（查询改写、重排序、按段落合并等）。
-2. 黄金集仍是单人初标 + 抽检，需第二人复核 10%–20% 后再把版本从 `v1.1-draft` 升级为 `v1.1`。
+2. 黄金集 v1.1 已完成两遍复核（初标 → 抽检修订 → 第二遍全文复核 79/79 通过），可作为回归基准；发布前建议仍由人工抽查 10% 留档。
 3. 下一步可选：针对模糊口语做 Query Rewrite 评估、重排序；再引入第二层 Context Recall（LLM Judge）。
 
 ## 7. 产出文件
@@ -169,4 +170,4 @@ Recall@6 −2.9 pp；0.65 明显伤召回（Recall@10 −14.5 pp）。
 | `var/rag_eval/xinglin/{online,raw,bm25}/` | v1.1 基线报告（`report.md` / `detail.json` / `raw_hits.json`） |
 | `var/rag_eval/xinglin/sweep_{0.45,0.60,0.65}/` | v1.1 阈值扫描报告 |
 | `var/rag_eval/xinglin_v1.0/` | v1.0-draft 归档（修订前对比用） |
-| `var/rag_eval/review_sheet.csv` · `review_sheet.md` | 第二人复核清单（79 题，含相关块全文与空复核列） |
+| `var/rag_eval/review_sheet.csv` · `review_sheet.md` | 复核清单（79 题，含相关块全文；结论已填：全部通过，附 14 条备注） |

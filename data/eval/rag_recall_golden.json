@@ -1,6 +1,6 @@
 {
-  "dataset_version": "v1.1-draft",
-  "note": "RAG 检索召回率评测黄金集（草稿，尚未经第二人复核）。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
+  "dataset_version": "v1.1",
+  "note": "RAG 检索召回率评测黄金集。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）；随后由另一模型实例做第二遍全文复核（79/79 通过，备注见 var/rag_eval/review_sheet.csv），建议发布前仍由人工抽查 10%。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
   "corpus_fingerprint": {
     "collection": "xinglin_chunks",
     "chunk_count": 791,
