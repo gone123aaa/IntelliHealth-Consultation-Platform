@@ -1,0 +1,35 @@
+{
+  "dataset_version": "sample-v1",
+  "note": "示例黄金集：展示字段格式，检索结果见 hits.sample.jsonl（可用 jsonl 适配器回放）。",
+  "corpus_fingerprint": {
+    "collection": "demo_chunks",
+    "chunk_count": 4
+  },
+  "items": [
+    {
+      "id": "q001",
+      "question": "员工申请年假需要提前多少天？",
+      "relevant_chunk_ids": ["chunk_001", "chunk_002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "人事制度",
+      "reference": "至少提前三个工作日提交申请，经部门负责人审批。"
+    },
+    {
+      "id": "q002",
+      "question": "想休年假要提前多久报备？",
+      "relevant_chunk_ids": ["chunk_001"],
+      "answerable": true,
+      "category": "语义改写",
+      "topic": "人事制度"
+    },
+    {
+      "id": "q003",
+      "question": "公司是否允许年假折现？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "人事制度"
+    }
+  ]
+}

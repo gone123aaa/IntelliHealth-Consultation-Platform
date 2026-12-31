@@ -1,0 +1,715 @@
+{
+  "dataset_version": "v1.1-draft",
+  "note": "RAG 检索召回率评测黄金集（草稿，尚未经第二人复核）。2026-12-31 抽检 37/80 题后批量修订：修正 7 题标注、收窄 3 题问题、删除重复的多条件题 q018（模糊口语题 q023 保留并改标摘要块）。标注规则：relevant_chunk_ids 标「承载答案的最小充分片段」；问结论/概述只标最小充分块（摘要结果块），问具体结果时问题须带只在目标块出现的细节；重叠切块标包含完整答案的前一块；答案需多处共同支撑才标多个。无答案题 answerable=false、relevant_chunk_ids=[]。",
+  "corpus_fingerprint": {
+    "collection": "xinglin_chunks",
+    "chunk_count": 791,
+    "created_at": "2026-12-04T14:46:42",
+    "chunk_size": 500,
+    "chunk_overlap": 80,
+    "embedding_dim": 1024
+  },
+  "items": [
+    {
+      "id": "q001",
+      "question": "BMJ新版2型糖尿病指南相比2021版新增了哪些药物？",
+      "relevant_chunk_ids": ["0f8c7aa0-001-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "新增非奈利酮和替尔泊肽。"
+    },
+    {
+      "id": "q002",
+      "question": "2025年BMJ指南把风险分层简化为哪几个层级，并把什么单独列为跨层级的决策维度？",
+      "relevant_chunk_ids": ["0f8c7aa0-003-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "简化为低、中、高3个风险层级，并将肥胖单列为跨层级的决策维度。"
+    },
+    {
+      "id": "q003",
+      "question": "非奈利酮在2型糖尿病治疗中起什么作用，主要适用于哪类患者？",
+      "relevant_chunk_ids": ["0f8c7aa0-002-002", "0f8c7aa0-003-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "无明确降糖作用，但可改善合并慢性肾脏病患者的肾脏结局、降低心力衰竭住院风险；主要适用于合并慢性肾脏病者。"
+    },
+    {
+      "id": "q004",
+      "question": "合并慢性肾脏病的成年2型糖尿病患者，什么情况下可以考虑使用非奈利酮？",
+      "relevant_chunk_ids": ["0f8c7aa0-004-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "心血管和肾脏并发症高风险的合并慢性肾脏病者可考虑使用（弱推荐）；中风险者不建议使用。"
+    },
+    {
+      "id": "q005",
+      "question": "使用SGLT-2抑制剂的2型糖尿病患者，在哪些情况下要警惕血糖正常的酮症酸中毒？",
+      "relevant_chunk_ids": ["0f8c7aa0-004-003", "0f8c7aa0-005-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "长期禁食、极低碳水饮食、严重感染、脱水、严重营养不良，以及近期进食不足、严重腹泻呕吐但血糖不太高者。"
+    },
+    {
+      "id": "q006",
+      "question": "GLP-1受体激动剂和替尔泊肽的主要安全性问题是什么？",
+      "relevant_chunk_ids": ["0f8c7aa0-005-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "主要表现在胃肠道耐受性方面。"
+    },
+    {
+      "id": "q007",
+      "question": "SGLT-2抑制剂的核心潜在不良反应包括哪些？",
+      "relevant_chunk_ids": ["0f8c7aa0-005-001"],
+      "answerable": true,
+      "category": "关键词",
+      "topic": "BMJ 2型糖尿病指南解读",
+      "reference": "生殖道感染、酮症酸中毒和下肢截肢事件。"
+    },
+    {
+      "id": "q008",
+      "question": "中国H型高血压患者睡眠质量差的比例是多少？",
+      "relevant_chunk_ids": ["6a2a7234-004-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "H型高血压与睡眠质量",
+      "reference": "睡眠质量差的比例为19.0%，男性14.8%，女性23.9%。"
+    },
+    {
+      "id": "q009",
+      "question": "H型高血压患者里，女性睡不好的人是不是比男性多？",
+      "relevant_chunk_ids": ["6a2a7234-004-000"],
+      "answerable": true,
+      "category": "语义改写",
+      "topic": "H型高血压与睡眠质量",
+      "reference": "是，女性睡眠质量差的比例为23.9%，高于男性的14.8%。"
+    },
+    {
+      "id": "q010",
+      "question": "H型高血压患者睡眠质量的保护因素有哪些？",
+      "relevant_chunk_ids": ["6a2a7234-001-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "H型高血压与睡眠质量",
+      "reference": "适当体力活动、水果蔬菜摄入量≥1500 g/周、适量吃肉及睡眠时长≥8 h/d。"
+    },
+    {
+      "id": "q011",
+      "question": "哪些因素与H型高血压患者睡眠质量差有关（危险因素）？",
+      "relevant_chunk_ids": ["6a2a7234-001-001", "6a2a7234-001-002"],
+      "answerable": true,
+      "category": "跨块",
+      "topic": "H型高血压与睡眠质量",
+      "reference": "舒张压≥90 mmHg、当地生活水平差、慢性肾病史、日常生活压力大、动物油作烹调油及严重鼾症。"
+    },
+    {
+      "id": "q012",
+      "question": "H型高血压患者睡不好觉，跟日常压力大有关系吗？",
+      "relevant_chunk_ids": ["6a2a7234-007-004"],
+      "answerable": true,
+      "category": "模糊口语",
+      "topic": "H型高血压与睡眠质量",
+      "reference": "有关系，日常工作或生活压力大者睡眠质量差的风险更高（OR=2.253）。"
+    },
+    {
+      "id": "q013",
+      "question": "2024年意大利立场文件建议用什么指标筛查肥胖儿童和青少年的心血管代谢风险？",
+      "relevant_chunk_ids": ["8871af11-002-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "肥胖儿童心血管代谢风险",
+      "reference": "建议采用腰高比≥0.60预测心血管代谢风险。"
+    },
+    {
+      "id": "q014",
+      "question": "立场文件建议从几岁开始对超重或肥胖儿童进行血压筛查？",
+      "relevant_chunk_ids": ["8871af11-002-004"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "肥胖儿童心血管代谢风险",
+      "reference": "从2岁开始，每次就诊时测量。"
+    },
+    {
+      "id": "q015",
+      "question": "肥胖儿童从几岁开始做血脂筛查？如果有心血管疾病家族史呢？",
+      "relevant_chunk_ids": ["8871af11-003-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "肥胖儿童心血管代谢风险",
+      "reference": "从6岁开始；存在心血管疾病家族史或高危状况时可提前至2岁。"
+    },
+    {
+      "id": "q016",
+      "question": "肥胖儿童和青少年的阻塞性睡眠呼吸暂停（OSA）如何筛查和诊断？",
+      "relevant_chunk_ids": ["8871af11-005-004"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "肥胖儿童心血管代谢风险",
+      "reference": "用儿科睡眠问卷筛查（≥0.33提示存在），多导睡眠图确诊：AHI>1次/h诊断OSA，5~10次/h为中度，>10次/h为重度。"
+    },
+    {
+      "id": "q017",
+      "question": "立场文件对肥胖儿童和青少年的运动干预有什么建议？",
+      "relevant_chunk_ids": ["8871af11-006-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "肥胖儿童心血管代谢风险",
+      "reference": "建议锻炼3次/周，并逐步达到60 min/次；有氧运动或有氧联合抗阻最有效。"
+    },
+    {
+      "id": "q019",
+      "question": "该研究中按无进展生存期（PFS）如何划分预后好组和预后差组？",
+      "relevant_chunk_ids": ["04e05d61-003-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "肝癌TACE与肠道菌群",
+      "reference": "PFS达到6个月及以上为预后好组，少于6个月为预后差组。"
+    },
+    {
+      "id": "q020",
+      "question": "在预后好组和应答组中均显著富集的细菌有哪些？",
+      "relevant_chunk_ids": ["04e05d61-001-001"],
+      "answerable": true,
+      "category": "关键词",
+      "topic": "肝癌TACE与肠道菌群",
+      "reference": "约氏乳杆菌、齿双歧杆菌和艰难梭菌。"
+    },
+    {
+      "id": "q021",
+      "question": "基于肠道菌群的预后预测模型与临床分期、肿瘤负荷、AFP模型相比效果如何？",
+      "relevant_chunk_ids": ["04e05d61-005-001", "04e05d61-010-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "肝癌TACE与肠道菌群",
+      "reference": "菌群模型预测效能最高（AUC=0.769），优于传统临床分期、肿瘤负荷及血清AFP模型；齿双歧杆菌是最重要的预测因子。"
+    },
+    {
+      "id": "q022",
+      "question": "为什么说齿双歧杆菌可能是潜在的预后生物标志物？",
+      "relevant_chunk_ids": ["04e05d61-010-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "肝癌TACE与肠道菌群",
+      "reference": "按齿双歧杆菌相对丰度高低分组的患者PFS差异有统计学意义，且它被随机森林模型识别为菌群模型的首要预测因子。"
+    },
+    {
+      "id": "q023",
+      "question": "肝癌做介入栓塞加靶向免疫治疗，肠道里的细菌能预测效果吗？",
+      "relevant_chunk_ids": ["04e05d61-001-001"],
+      "answerable": true,
+      "category": "模糊口语",
+      "topic": "肝癌TACE与肠道菌群",
+      "reference": "能提供线索：肠道菌群差异与该治疗预后相关，齿双歧杆菌可能作为评估疗效的潜在预测指标。"
+    },
+    {
+      "id": "q024",
+      "question": "肥大细胞激活是通过什么途径加剧酒精诱导的心肌细胞凋亡的？",
+      "relevant_chunk_ids": ["ca135339-005-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "肥大细胞与酒精性心肌病",
+      "reference": "肥大细胞颗粒通过PAR2-PKCβ1-NOX2/NOX4途径加剧心肌细胞凋亡。"
+    },
+    {
+      "id": "q025",
+      "question": "长期喝酒的小鼠，心肌里的肥大细胞会变多吗？",
+      "relevant_chunk_ids": ["ca135339-004-000"],
+      "answerable": true,
+      "category": "语义改写",
+      "topic": "肥大细胞与酒精性心肌病",
+      "reference": "肥大细胞数量无显著差异，但酒精喂养组肥大细胞脱颗粒率显著升高。"
+    },
+    {
+      "id": "q026",
+      "question": "肥大细胞稳定剂色甘酸钠干预对酒精喂养小鼠有什么作用？",
+      "relevant_chunk_ids": ["ca135339-004-000", "ca135339-004-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "肥大细胞与酒精性心肌病",
+      "reference": "改善心功能，抑制肥大细胞激活/脱颗粒，减少胶原沉积与心肌细胞凋亡，降低chymase、NOX2、NOX4表达。"
+    },
+    {
+      "id": "q027",
+      "question": "糜蛋白酶可通过哪些机制影响心肌重构？",
+      "relevant_chunk_ids": ["ca135339-002-004"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "肥大细胞与酒精性心肌病",
+      "reference": "直接诱导心肌细胞凋亡、激活MMP-2/MMP-9、促进Ⅰ型胶原生成、激活TGF-β1、参与血管紧张素Ⅱ生成。"
+    },
+    {
+      "id": "q028",
+      "question": "非侵入性迷走神经刺激联合康复训练对脑卒中后上肢运动功能有什么效果？",
+      "relevant_chunk_ids": ["3e9f14e2-004-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "nVNS与卒中上肢康复",
+      "reference": "与单纯康复训练相比显著改善肢体功能，可提高Fugl-Meyer评分等。"
+    },
+    {
+      "id": "q029",
+      "question": "非侵入性迷走神经刺激（nVNS）根据刺激位置分为哪两种类型？",
+      "relevant_chunk_ids": ["3e9f14e2-003-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "nVNS与卒中上肢康复",
+      "reference": "经皮耳迷走神经刺激（taVNS）和经皮颈迷走神经刺激（tcVNS）。"
+    },
+    {
+      "id": "q030",
+      "question": "经皮耳迷走神经刺激（taVNS）和经皮颈迷走神经刺激（tcVNS）各有什么特点？",
+      "relevant_chunk_ids": ["3e9f14e2-003-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "nVNS与卒中上肢康复",
+      "reference": "taVNS操作简便、可自行佩戴、适合家庭康复；tcVNS刺激更强更直接，但佩戴不便，可能出现颈部疼痛、吞咽受阻、声音嘶哑。"
+    },
+    {
+      "id": "q031",
+      "question": "nVNS可能通过调控哪些神经递质来改善脑卒中后运动功能？",
+      "relevant_chunk_ids": ["3e9f14e2-004-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "nVNS与卒中上肢康复",
+      "reference": "上调去甲肾上腺素、乙酰胆碱和多巴胺释放，并动态调节GABA水平。"
+    },
+    {
+      "id": "q032",
+      "question": "临床试验中nVNS治疗常用的刺激频率和脉冲宽度范围是多少？",
+      "relevant_chunk_ids": ["3e9f14e2-005-002"],
+      "answerable": true,
+      "category": "关键词",
+      "topic": "nVNS与卒中上肢康复",
+      "reference": "频率多为20~30 Hz，脉冲宽度0.1~0.3 ms，刺激强度个体化调整。"
+    },
+    {
+      "id": "q033",
+      "question": "围术期肌钙蛋白规范管理对老年结直肠癌患者术后心脏事件有什么影响？",
+      "relevant_chunk_ids": ["9abe0742-006-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "围术期肌钙蛋白管理",
+      "reference": "显著降低术后心肌梗死、心力衰竭及心源性死亡风险；对心源性休克无统计学显著影响。"
+    },
+    {
+      "id": "q034",
+      "question": "该研究纳入多少例老年结直肠癌患者，常规管理组和规范管理组各多少例？",
+      "relevant_chunk_ids": ["9abe0742-002-005", "9abe0742-003-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "围术期肌钙蛋白管理",
+      "reference": "共268例；常规管理组87例，规范管理组181例。"
+    },
+    {
+      "id": "q035",
+      "question": "规范管理组在术前和术后分别采取了哪些肌钙蛋白监测与干预措施？",
+      "relevant_chunk_ids": ["9abe0742-003-000", "9abe0742-003-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "围术期肌钙蛋白管理",
+      "reference": "术前1~3 d检测高敏肌钙蛋白基线并结合指南风险分层，升高者心内科会诊、必要时冠脉CTA或动态心电；对确诊心肌损伤者启动多学科会诊、他汀调脂等，休克前兆者转ICU。"
+    },
+    {
+      "id": "q036",
+      "question": "常规管理组与规范管理组相比，哪些心脏事件的发生率显著更高？",
+      "relevant_chunk_ids": ["9abe0742-003-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "围术期肌钙蛋白管理",
+      "reference": "常规管理组的心肌梗死（8.0% vs 2.2%）、心力衰竭（4.6% vs 0.6%）及死亡（4.6% vs 0.6%）发生率均显著更高；心源性休克无显著差异。"
+    },
+    {
+      "id": "q037",
+      "question": "术后肌钙蛋白水平升高与围术期心血管事件有什么关系？",
+      "relevant_chunk_ids": ["9abe0742-005-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "围术期肌钙蛋白管理",
+      "reference": "术后肌钙蛋白升高与除心源性休克以外的围术期心血管事件明确相关，是强独立危险因素。"
+    },
+    {
+      "id": "q038",
+      "question": "RVG修饰的间充质干细胞外泌体是如何治疗强迫症的？",
+      "relevant_chunk_ids": ["fc95ff79-001-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "RVG外泌体与强迫症",
+      "reference": "靶向脑部，转变小胶质细胞极性（M1减少、M2增加），抑制mPFC神经炎症，减轻强迫样行为。"
+    },
+    {
+      "id": "q039",
+      "question": "RVG修饰是不是让外泌体更容易进入大脑并分布到强迫症相关脑区？",
+      "relevant_chunk_ids": ["fc95ff79-006-001", "fc95ff79-006-002"],
+      "answerable": true,
+      "category": "语义改写",
+      "topic": "RVG外泌体与强迫症",
+      "reference": "是。注射后18 h和24 h脑部荧光强度显著更高，且在皮质、丘脑、纹状体分布量明显增多。"
+    },
+    {
+      "id": "q040",
+      "question": "强迫症模型小鼠前额叶皮层的小胶质细胞极性在造模后和治疗后如何变化？",
+      "relevant_chunk_ids": ["fc95ff79-009-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "RVG外泌体与强迫症",
+      "reference": "造模后M1型标志物升高、M2型下降；RVG-MSC-EXO可逆转这一变化，使iNOS+细胞减少。"
+    },
+    {
+      "id": "q041",
+      "question": "RVG-MSC-EXO治疗后，强迫症小鼠前额叶皮层抗炎因子IL-4、IL-10、TGF-β的蛋白水平有什么变化？",
+      "relevant_chunk_ids": ["fc95ff79-012-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "RVG外泌体与强迫症",
+      "reference": "IL-4、IL-10、TGF-β的蛋白水平均显著升高。"
+    },
+    {
+      "id": "q042",
+      "question": "该研究用什么药物诱导建立强迫症小鼠模型，剂量是多少？",
+      "relevant_chunk_ids": ["fc95ff79-004-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "RVG外泌体与强迫症",
+      "reference": "喹吡罗，100 μL（0.75 mg/kg体质量）皮下注射。"
+    },
+    {
+      "id": "q043",
+      "question": "生玉米淀粉干预后，小鼠的结肠长度和炎症评分有什么变化？",
+      "relevant_chunk_ids": ["652b0c45-004-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "生玉米淀粉与肠道屏障",
+      "reference": "各剂量组结肠长度显著缩短，炎症细胞浸润增多、炎症评分显著增高。"
+    },
+    {
+      "id": "q044",
+      "question": "实验设置了哪几个生玉米淀粉剂量组，饲料中含量分别是多少？",
+      "relevant_chunk_ids": ["652b0c45-003-000"],
+      "answerable": true,
+      "category": "关键词",
+      "topic": "生玉米淀粉与肠道屏障",
+      "reference": "低、中、高剂量组，饲料中UCCS含量分别为188.8、314.8、440.6 g/kg。"
+    },
+    {
+      "id": "q045",
+      "question": "吃生玉米淀粉会改变小鼠肠道菌群的整体结构吗？",
+      "relevant_chunk_ids": ["652b0c45-007-000"],
+      "answerable": true,
+      "category": "语义改写",
+      "topic": "生玉米淀粉与肠道屏障",
+      "reference": "α多样性无显著影响，但β多样性发生显著改变，整体群落结构改变。"
+    },
+    {
+      "id": "q046",
+      "question": "生玉米淀粉干预后，条件致病菌脱硫弧菌属在哪些剂量组出现富集？",
+      "relevant_chunk_ids": ["652b0c45-007-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "生玉米淀粉与肠道屏障",
+      "reference": "在低、中剂量组均出现富集。"
+    },
+    {
+      "id": "q047",
+      "question": "粪便钙卫蛋白水平在生玉米淀粉干预后随时间如何变化？",
+      "relevant_chunk_ids": ["652b0c45-006-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "生玉米淀粉与肠道屏障",
+      "reference": "干预早期（1~2周）显著升高，后期（4~8周）恢复至基线水平。"
+    },
+    {
+      "id": "q048",
+      "question": "长期大量吃生玉米淀粉会不会损伤肠道屏障？",
+      "relevant_chunk_ids": ["652b0c45-001-002"],
+      "answerable": true,
+      "category": "模糊口语",
+      "topic": "生玉米淀粉与肠道屏障",
+      "reference": "会。UCCS可能干扰肠道菌群稳态及代谢平衡，诱发肠道炎症反应并损伤肠黏膜屏障功能，应用时应关注剂量相关的肠道损伤风险。"
+    },
+    {
+      "id": "q049",
+      "question": "右美托咪定是通过抑制哪条信号通路改善压力应激小鼠乳腺肿瘤治疗效果的？",
+      "relevant_chunk_ids": ["a91ed2d1-001-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "右美托咪定与乳腺肿瘤",
+      "reference": "抑制TLR4/NF-κB信号通路，减轻压力应激相关炎症反应。"
+    },
+    {
+      "id": "q050",
+      "question": "慢性压力应激对荷瘤小鼠的焦虑抑郁样行为和肿瘤生长有什么影响？",
+      "relevant_chunk_ids": ["a91ed2d1-005-001", "a91ed2d1-006-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "右美托咪定与乳腺肿瘤",
+      "reference": "慢性应激加重焦虑抑郁样行为，并显著促进EMT6肿瘤的生长。"
+    },
+    {
+      "id": "q051",
+      "question": "右美托咪定治疗对压力应激荷瘤小鼠的焦虑抑郁样行为和外周血应激激素有什么影响？",
+      "relevant_chunk_ids": ["a91ed2d1-006-001", "a91ed2d1-007-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "右美托咪定与乳腺肿瘤",
+      "reference": "改善旷场趋边性、缩短悬尾静止时间；降低血浆去甲肾上腺素和肾上腺素水平。"
+    },
+    {
+      "id": "q052",
+      "question": "右美托咪定对肿瘤组织中TLR4/NF-κB通路及促炎因子有什么影响？",
+      "relevant_chunk_ids": ["a91ed2d1-008-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "右美托咪定与乳腺肿瘤",
+      "reference": "下调肿瘤组织中TLR4、磷酸化NF-κB p65、磷酸化IκBα及促炎因子表达，并抑制肿瘤生长。"
+    },
+    {
+      "id": "q053",
+      "question": "体外实验中，皮质醇对EMT6细胞有什么影响，右美托咪定如何干预？",
+      "relevant_chunk_ids": ["a91ed2d1-007-001"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "右美托咪定与乳腺肿瘤",
+      "reference": "皮质醇激活EMT6细胞的TLR4/NF-κB通路并促炎；右美托咪定可逆转TLR4及NF-κB p65磷酸化水平升高。"
+    },
+    {
+      "id": "q054",
+      "question": "鞣花酸是通过哪条信号通路改善博来霉素诱导的小鼠肺纤维化的？",
+      "relevant_chunk_ids": ["f2d55a88-001-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "鞣花酸与肺纤维化",
+      "reference": "抑制IL-17/NF-κB/MMP9信号通路介导的炎症与纤维化反应。"
+    },
+    {
+      "id": "q055",
+      "question": "实验是如何建立小鼠肺纤维化模型的？",
+      "relevant_chunk_ids": ["f2d55a88-003-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "鞣花酸与肺纤维化",
+      "reference": "异氟烷麻醉下经气管注射博来霉素：第0天0.5 mg/kg，第4天再次注射1 mg/kg。"
+    },
+    {
+      "id": "q056",
+      "question": "抑制IL-17信号通路或抑制MMP9，对博来霉素诱导的肺纤维化分别有什么影响？",
+      "relevant_chunk_ids": ["f2d55a88-004-003", "f2d55a88-011-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "鞣花酸与肺纤维化",
+      "reference": "IL-17中和抗体和Ixekizumab均显著抑制Collagen-I沉积；MMP9抑制剂SB-3CT也能缓解纤维化表型。"
+    },
+    {
+      "id": "q057",
+      "question": "鞣花酸干预对博来霉素模型小鼠的肺功能和肺组织病理有什么改善？",
+      "relevant_chunk_ids": ["f2d55a88-008-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "鞣花酸与肺纤维化",
+      "reference": "IC、Cdyn、FVC、PEF、FEV100等肺功能指标显著回升；肺泡腔和肺间质中巨噬细胞及中性粒细胞明显减少。"
+    },
+    {
+      "id": "q058",
+      "question": "鞣花酸是什么，常见于哪些食物？",
+      "relevant_chunk_ids": ["f2d55a88-002-006"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "鞣花酸与肺纤维化",
+      "reference": "是一种水解自鞣花单宁的天然多酚，常见于石榴、葡萄、草莓、诃子等果蔬坚果中。"
+    },
+    {
+      "id": "q059",
+      "question": "围术期哪些因素会扰乱肿瘤免疫微环境、诱发免疫抑制？",
+      "relevant_chunk_ids": ["7a0ff261-003-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "麻醉药物与肿瘤转归",
+      "reference": "手术创伤、麻醉药物、输血、疼痛和营养不良等。"
+    },
+    {
+      "id": "q060",
+      "question": "丙泊酚可能通过什么机制发挥抗肿瘤潜力？",
+      "relevant_chunk_ids": ["7a0ff261-004-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "麻醉药物与肿瘤转归",
+      "reference": "抑制HIF-1α表达，下调VEGF与GLUT1，削弱肿瘤血管生成与代谢适应能力。"
+    },
+    {
+      "id": "q061",
+      "question": "利多卡因等局麻药在肿瘤治疗中有哪些潜在作用？",
+      "relevant_chunk_ids": ["7a0ff261-004-002"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "麻醉药物与肿瘤转归",
+      "reference": "体外可通过阻断钠通道诱导凋亡、减少NETs和术后炎症；乳腺癌手术瘤周注射可提高OS和DFS、降低复发率。"
+    },
+    {
+      "id": "q062",
+      "question": "现有临床证据是否支持「静脉麻醉优于吸入麻醉」这种说法？",
+      "relevant_chunk_ids": ["7a0ff261-006-004"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "麻醉药物与肿瘤转归",
+      "reference": "证据初步提示麻醉策略可能影响术后转归，倾向优先丙泊酚等免疫抑制较轻的静脉药；但「静脉麻醉优于吸入麻醉」等论断缺乏充分高质量证据支持。"
+    },
+    {
+      "id": "q063",
+      "question": "麻醉过深（BIS<40）对肿瘤患者有什么不利影响？合适的麻醉深度是多少？",
+      "relevant_chunk_ids": ["7a0ff261-007-000"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "麻醉药物与肿瘤转归",
+      "reference": "BIS<40可能加剧免疫抑制、激活HPA轴并促进炎症因子释放；适当深度为BIS 50~60。"
+    },
+    {
+      "id": "q064",
+      "question": "长期酗酒对肠道菌群的组成有什么影响？",
+      "relevant_chunk_ids": ["4dd3d583-003-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "菌群-肠-脑轴与酒精性脑损伤",
+      "reference": "减少拟杆菌门和厚壁菌门，增加变形菌门和放线菌门，同时改变粪便pH值并使血浆内毒素增加。"
+    },
+    {
+      "id": "q065",
+      "question": "肠道菌群与脑内5-羟色胺（5-HT）水平有什么关系？",
+      "relevant_chunk_ids": ["4dd3d583-004-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "菌群-肠-脑轴与酒精性脑损伤",
+      "reference": "菌群失调加速色氨酸经犬尿氨酸途径分解，减少合成5-HT的前体供应；有正常肠道菌群的小鼠海马和血清5-HT水平显著低于无菌小鼠。"
+    },
+    {
+      "id": "q066",
+      "question": "膳食菌群代谢物丁酸盐补充剂对慢性酒精性中枢神经损伤有什么作用？",
+      "relevant_chunk_ids": ["4dd3d583-004-000"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "菌群-肠-脑轴与酒精性脑损伤",
+      "reference": "可抑制小胶质细胞介导的神经炎症，调节菌群-肠-脑轴，改善慢性酒精性中枢神经损伤并改善认知功能。"
+    },
+    {
+      "id": "q067",
+      "question": "粪菌移植（FMT）在酒精相关疾病中的研究现状和局限是什么？",
+      "relevant_chunk_ids": ["4dd3d583-005-002"],
+      "answerable": true,
+      "category": "多条件",
+      "topic": "菌群-肠-脑轴与酒精性脑损伤",
+      "reference": "1期试验显示多次FMT可降低饮酒渴求，初步研究提示改善酒精性肝炎菌群失调；但样本小、缺乏双盲对照，长期疗效不明确，存在供体选择、免疫排斥及感染风险。"
+    },
+    {
+      "id": "q068",
+      "question": "法尼酯X受体（FXR）激动剂为什么被提出作为菌群-肠-脑轴的潜在干预手段？",
+      "relevant_chunk_ids": ["4dd3d583-006-001"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "菌群-肠-脑轴与酒精性脑损伤",
+      "reference": "激活FXR通路可改善酒精暴露模型中的菌群紊乱、减少有害次级胆汁酸蓄积，从而保护肝脏和脑组织。"
+    },
+    {
+      "id": "q069",
+      "question": "糖尿病合并冠心病的人，心脏更容易出什么问题？",
+      "relevant_chunk_ids": ["d50a5fc5-001-001"],
+      "answerable": true,
+      "category": "语义改写",
+      "topic": "冠心病合并2型糖尿病",
+      "reference": "更常发生急性心肌梗死、无痛性心肌缺血以及严重心律失常。"
+    },
+    {
+      "id": "q070",
+      "question": "冠心病合并2型糖尿病患者的冠状动脉造影有哪些特点？",
+      "relevant_chunk_ids": ["d50a5fc5-002-003"],
+      "answerable": true,
+      "category": "简单事实",
+      "topic": "冠心病合并2型糖尿病",
+      "reference": "较多发生多支血管病变，冠状动脉病变多为重度狭窄、完全闭塞以及弥漫性病变。"
+    },
+    {
+      "id": "q071",
+      "question": "高血压患者可以坐飞机吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q072",
+      "question": "糖尿病患者夏天能吃西瓜吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q073",
+      "question": "痛风患者能吃海鲜吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q074",
+      "question": "高血压患者能打新冠疫苗吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q075",
+      "question": "发烧感冒可以吃布洛芬吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q076",
+      "question": "孕妇高血压可以吃拉贝洛尔吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q077",
+      "question": "经常喝茶会影响降压药效果吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q078",
+      "question": "近视手术有哪些风险？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q079",
+      "question": "甲亢患者饮食要注意什么？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    },
+    {
+      "id": "q080",
+      "question": "带状疱疹疫苗有必要打吗？",
+      "relevant_chunk_ids": [],
+      "answerable": false,
+      "category": "无答案",
+      "topic": "知识库外"
+    }
+  ]
+}

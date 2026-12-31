@@ -1,0 +1,3 @@
+{"id": "q001", "question": "员工申请年假需要提前多少天？", "hits": [{"chunk_id": "chunk_002", "score": 0.72, "text": "员工申请年假，应至少提前三个工作日提交申请。", "source": "员工手册.pdf", "page": 3}, {"chunk_id": "chunk_005", "score": 0.61, "text": "员工享有其他福利。", "source": "员工手册.pdf", "page": 4}, {"chunk_id": "chunk_001", "score": 0.58, "text": "员工申请年假，经部门负责人审批后方可休假。", "source": "员工手册.pdf", "page": 3}]}
+{"id": "q002", "question": "想休年假要提前多久报备？", "hits": [{"chunk_id": "chunk_005", "score": 0.64, "text": "员工享有其他福利。", "source": "员工手册.pdf", "page": 4}, {"chunk_id": "chunk_001", "score": 0.60, "text": "员工申请年假，经部门负责人审批后方可休假。", "source": "员工手册.pdf", "page": 3}]}
+{"id": "q003", "question": "公司是否允许年假折现？", "hits": []}
