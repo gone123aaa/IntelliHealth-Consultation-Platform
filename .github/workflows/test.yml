@@ -28,6 +28,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # rag-eval 是独立工程（核心仅标准库），离线单测单独跑一遍
+      - name: 运行 rag-eval 离线单测
+        working-directory: rag-eval
+        run: python -m unittest discover -s tests -v
+
       # 只跑离线用例：集成分支要真实 Neo4j / Milvus / LLM，CI 里没有
       - name: 运行测试
         env:

@@ -221,13 +221,29 @@ q039 66.7%、q051 75%。解读：
 2. 黄金集 v1.2 已完成两遍复核（v1.1 复核 79/79 通过，v1.2 仅修 q056 相关块），可作为回归基准；发布前建议仍由人工抽查 10% 留档。
 3. 查询改写实验（§5.6）未达预期，不建议全量启用；Context Recall（§5.7）已跑通，可作为第二层常规评测。
 4. v1.2 后 bm25 对照组在 q056 上不再满分（top10 未含 `004-002`），其余指标不变。
-5. 下一步可选：CI 回归接入；针对模糊口语的按需改写；针对 q056 同类的块边界/回指切块问题做优化。
+5. 下一步可选：针对模糊口语的按需改写；针对 q056 同类的块边界/回指切块问题做优化；人工抽查 10% 后合并分支。
+
+## 8. CI 与回归门禁（2026-12-31）
+
+- **GitHub Actions**（`.github/workflows/test.yml`）：backend job 新增「运行 rag-eval 离线单测」步骤
+  （`cd rag-eval && python -m unittest discover -s tests -v`，当前 36 个用例，纯标准库）。
+- **基线快照**：`data/eval/rag_baseline.json`（黄金集 v1.2，含 `online` / `raw` / `bm25` 三个变体的指标）。
+- **回归门禁**：`rag-eval evaluate ... --baseline ../data/eval/rag_baseline.json [--max-drop 0.02]`：
+  - Recall / Precision / NDCG / MRR / micro Recall 类指标下降超过容差（默认 2pp）判失败；
+  - 无答案题命中率、无答案平均条数、errors 上升超过容差判失败；
+  - 数据集 `dataset_version` 不一致或运行了基线中没有的变体判失败；
+  - 退出码 0 通过 / 1 失败 / 2 参数或文件错误。
+- **本地验证**：用现行配置跑 `online` 对基线全部 OK（退出码 0）；用 `--min-score 0.65` 模拟退化时
+  18 项 FAIL、退出码 1，门禁生效。`--save-baseline` 可在升级数据集或有意识改指标后重建快照。
+- 说明：完整 `xinglin` 评测依赖本地 Milvus / BGE-M3 / `.env`，CI 只跑离线单测；Context Recall
+  仍为 `experiments/context_recall.py` 实验脚本，未纳入基线门禁。
 
 ## 7. 产出文件
 
 | 路径 | 内容 |
 |---|---|
 | `data/eval/rag_recall_golden.json` | 黄金集 v1.2（79 题） |
+| `data/eval/rag_baseline.json` | v1.2 基线快照（online/raw/bm25，回归门禁用） |
 | `var/rag_eval/chunk_catalog.md` | 791 块目录（标注用） |
 | `var/rag_eval/xinglin/{online,raw,bm25}/` | 现行基线报告（0.60 + 重排；`report.md` / `detail.json` / `raw_hits.json`） |
 | `var/rag_eval/xinglin/sweep_{0.45,0.55,0.60,0.65}/` | 现行重排下的阈值扫描报告 |

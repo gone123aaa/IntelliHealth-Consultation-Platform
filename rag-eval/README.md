@@ -193,4 +193,30 @@ info     --adapter <描述符>
 
 - `--ks` 默认 `1,3,5,10`；`--top-k` 默认 `max(ks)`，不能小于 `max(ks)`；
 - `--variant` 可用逗号分隔多个，输出写到 `<out>/<variant>/`；
-- `--min-score` 可覆盖线上阈值做敏感性分析（例如 `0.45` / `0.65`）。
+- `--min-score` 可覆盖线上阈值做敏感性分析（例如 `0.45` / `0.65`）；
+- `--baseline <文件>` 评测后与基线快照对比并做回归门禁；`--max-drop` 调整容差（默认 0.02 = 2pp）；
+- `--save-baseline <文件>` 把本次结果保存为基线快照（升级黄金集或有意识改指标后重建）。
+
+## 基线快照与回归门禁
+
+基线 JSON 记录各变体的指标快照（见 `data/eval/rag_baseline.json`）。门禁规则：
+
+- Recall / Precision / NDCG / MRR / micro Recall 类指标**下降**超过容差判失败；
+- 无答案题命中率、无答案平均条数、errors **上升**超过容差判失败；
+- 数据集 `dataset_version` 与基线不一致判失败（先重建基线）；
+- 运行了基线里没有的变体也判失败。
+
+```bash
+# 回归门禁（退出码：0 通过 / 1 失败 / 2 参数或文件错误）
+python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
+  --adapter xinglin --variant online --ks 1,3,5,6,10 \
+  --baseline ../data/eval/rag_baseline.json --max-drop 0.02
+
+# 重建基线（如升级黄金集版本后）
+python -m rag_eval evaluate --set ../data/eval/rag_recall_golden.json \
+  --adapter xinglin --variant online,raw,bm25 --ks 1,3,5,6,10 \
+  --out ../var/rag_eval/xinglin --save-baseline ../data/eval/rag_baseline.json
+```
+
+CI（`.github/workflows/test.yml`）只跑离线单测 `python -m unittest discover -s tests -v`；
+完整 `xinglin` 评测依赖本地 Milvus / BGE-M3 数据和 `.env`，需本地或带数据的流水线执行。

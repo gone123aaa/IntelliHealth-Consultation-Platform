@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from rag_eval.adapters import AdapterError, create_adapter
+from rag_eval.baseline import build_baseline, compare_to_baseline, load_baseline
 from rag_eval.dataset import DatasetError, load_golden, summarize_golden
 from rag_eval.report import write_outputs
 from rag_eval.runner import run_evaluation
@@ -113,6 +114,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         raise SystemExit(f"--top-k ({top_k}) 不能小于 --ks 的最大值 ({max(ks)})")
 
     out_root = Path(args.out) if args.out else None
+    results_by_variant: dict[str, Any] = {}
     for variant in variants:
         def _progress(index: int, total: int, row: Any) -> None:
             flag = f" ERROR: {row.error}" if row.error else ""
@@ -131,13 +133,64 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
             top_k=top_k,
             progress=_progress if args.verbose else None,
         )
+        results_by_variant[variant] = result
         target = (out_root / variant) if (out_root and len(variants) > 1) else (out_root or Path("var/rag_eval") / variant)
         paths = write_outputs(result, target, max_failures=args.max_failures)
         overall = result.overall
         summary_bits = " ".join(f"Recall@{k}={_fmt(overall.get(f'recall@{k}'))}" for k in ks)
         print(f"[{variant}] 可答 {overall['count']} 题，异常 {overall['errors']} 题；{summary_bits}")
         print(f"[{variant}] 报告：{paths['report_md']}")
-    return 0
+
+    if getattr(args, "save_baseline", None):
+        baseline_payload = build_baseline(results_by_variant)
+        baseline_path = Path(args.save_baseline)
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        baseline_path.write_text(
+            json.dumps(baseline_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        print(f"基线已保存：{baseline_path}（变体：{', '.join(baseline_payload['variants'])}）")
+
+    gate_failed = False
+    if getattr(args, "baseline", None):
+        try:
+            baseline_payload = load_baseline(args.baseline)
+        except ValueError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        rows, violations = compare_to_baseline(
+            results_by_variant, baseline_payload, tolerance=float(args.max_drop)
+        )
+        print(f"基线对比（容差 ±{args.max_drop * 100:.1f}pp）：")
+        for row in rows:
+            mark = "OK  " if row["ok"] else "FAIL"
+            diff = "—" if row["diff"] is None else f"{row['diff'] * 100:+.1f}pp"
+            note = f"  {row['note']}" if row.get("note") else ""
+            print(
+                f"  [{mark}] {row['variant']}.{row['metric']}: 基线 {_fmt_metric(row['metric'], row['baseline'])} "
+                f"→ 当前 {_fmt_metric(row['metric'], row['current'])} （{diff}）{note}"
+            )
+        if violations:
+            gate_failed = True
+            print(f"门禁结果：失败（{len(violations)} 项超出容差）", file=sys.stderr)
+            for row in violations:
+                print(f"  - {row['variant']}.{row['metric']}: {row.get('note', '')}", file=sys.stderr)
+        else:
+            print("门禁结果：通过")
+    return 1 if gate_failed else 0
+
+
+def _fmt_metric(metric: str, value: Any) -> str:
+    """按指标类型格式化数值。"""
+    if value is None:
+        return "—"
+    if metric == "errors":
+        return str(value)
+    if metric in ("mrr", "no_answer_mean_hits"):
+        return f"{float(value):.3f}"
+    try:
+        return f"{float(value) * 100:.1f}%"
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def _fmt(value: float | None) -> str:
@@ -168,6 +221,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--top-k", type=int, default=None, help="每题取回条数，默认 max(ks)")
     p_eval.add_argument("--out", default=None, help="输出目录，默认 var/rag_eval/<variant>")
     p_eval.add_argument("--max-failures", type=int, default=None, help="报告里最多展示多少条未召回案例")
+    p_eval.add_argument("--baseline", default=None, help="基线 JSON；对比并做回归门禁，退化超过容差时退出码 1")
+    p_eval.add_argument("--max-drop", type=float, default=0.02, help="基线对比容差（绝对比例，默认 0.02 = 2pp）")
+    p_eval.add_argument("--save-baseline", default=None, help="把本次结果保存为基线 JSON")
     p_eval.add_argument("--verbose", action="store_true", help="逐题打印进度到 stderr")
     p_eval.set_defaults(func=_cmd_evaluate)
 
